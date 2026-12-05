@@ -1,0 +1,27 @@
+services:
+  app:
+    image: ghcr.io/x6nux-oss/laya-ad:${LAYA_IMAGE_TAG:-latest}
+    platform: linux/amd64
+    environment:
+      - LAYA_ADMIN_USERNAME
+      - LAYA_ADMIN_PASSWORD
+      - LAYA_ADMIN_PASSWORD_HASH
+      - LAYA_CPU_THREADS
+      - LAYA_AD_BATCH
+      - LAYA_AD_BATCH_WINDOW_MS
+      # 模型从 HF 下载（镜像不带权重）
+      - LAYA_HF_ENDPOINT=${LAYA_HF_ENDPOINT:-https://huggingface.co}
+      - LAYA_HF_REPO=${LAYA_HF_REPO:-x6nux/laya-ad}
+      - LAYA_MODEL_VERSION=${LAYA_MODEL_VERSION:-v2.2}
+      - LAYA_MODEL_PRECISION=${LAYA_MODEL_PRECISION:-fp8}
+      - LAYA_PRELOAD=${LAYA_PRELOAD:-}
+      - LAYA_AUTO_DOWNLOAD=${LAYA_AUTO_DOWNLOAD:-1}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - laya-data:/data
+    restart: unless-stopped
+    init: true
+
+volumes:
+  laya-data:
