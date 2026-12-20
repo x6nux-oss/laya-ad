@@ -3,7 +3,6 @@ import hmac
 import logging
 import secrets
 import sys
-import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -14,16 +13,12 @@ from argon2.exceptions import VerificationError
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pathlib import Path
 from starlette.concurrency import run_in_threadpool
 
-from .ad_classifier import (AdClassifierPredictor, MultiPrecisionPredictor,
-                            Predictor, served_model_ids)
+from . import jev
 from .config import Settings
 from .database import Database, utc_now
-from .model_manager import ModelManager
-from .schemas import (CreateKeyRequest, InferenceRequest, LoginRequest,
-                      ModelDownloadRequest)
+from .schemas import CreateKeyRequest, LoginRequest
 from .usage_writer import UsageEvent, UsageWriter
 
 logger = logging.getLogger(__name__)
@@ -39,65 +34,49 @@ def error(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": message})
 
 
-def _has_model_files(directory: Path) -> bool:
-    return ((directory / "model.safetensors").is_file()
-            and (directory / "config.json").is_file()
-            and (directory / "tokenizer.json").is_file())
-
-
-def _has_any_model(root: Path) -> bool:
-    if _has_model_files(root):
-        return True
-    return (root.is_dir()
-            and any(_has_model_files(d) for d in root.iterdir()
-                    if d.is_dir() and not d.name.startswith(".")))
-
-
-def create_app(settings: Settings | None = None, predictor: Predictor | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     db = Database(settings.database_path)
     db.initialize()
     usage_writer = UsageWriter(db)
+    engine = None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        nonlocal engine
+        from .jev_release import prepare_release
+
         usage_writer.start()
         try:
-            # 预加载默认变体，避免首个请求承担 322M 模型的加载时间。
-            if predictor is None and _has_any_model(settings.model_dir):
-                try:
-                    await run_in_threadpool(get_router)
-                except Exception:
-                    logger.exception("Failed to preload ad-clf predictor")
+            engine = await run_in_threadpool(prepare_release, settings.model_dir, settings.device)
             yield
         finally:
+            engine = None
             # Joining a slow writer must not block the event loop.
             await run_in_threadpool(usage_writer.stop)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     hasher = PasswordHasher()
-    router_holder: dict[str, Predictor] = {}
-    router_lock = threading.Lock()
-    manager = None if (settings.model_dir / "MODEL_ID.txt").is_file() else ModelManager(
-        settings.model_dir, settings.device)
-
-    def get_router() -> Predictor:
-        with router_lock:
-            if "router" not in router_holder:
-                if predictor is not None:
-                    router_holder["router"] = predictor
-                elif (settings.model_dir / "MODEL_ID.txt").is_file():
-                    router_holder["router"] = AdClassifierPredictor(
-                        settings.model_dir, settings.device)
-                else:
-                    router_holder["router"] = MultiPrecisionPredictor(
-                        settings.model_dir, settings.device)
-            return router_holder["router"]
 
     @app.exception_handler(RequestValidationError)
     def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        fields = [{"loc": list(item["loc"]), "type": item["type"], "message": item["msg"]}
-                  for item in exc.errors()]
+        is_jev = (request.url.path in ("/v1/systemone", "/internal/playground") and isinstance(exc.body, dict)
+                  and exc.body.get("model") == jev.MODEL_ID)
+        public_jev = is_jev and request.url.path == "/v1/systemone"
+        fields = []
+        for item in exc.errors():
+            location = ["<invalid>" if isinstance(part, str) and ("\ufffd" in part or not jev.valid_utf8(part))
+                        else part for part in item["loc"]]
+            if is_jev and item["type"] == "string_unicode" and location[1:2] in (["state"], ["questions"]):
+                return JSONResponse(status_code=400, content={"detail": {
+                    "code": "invalid_request", "message": jev.INVALID_UTF8,
+                }})
+            message = item["msg"]
+            if is_jev and item["type"] == "union_tag_invalid":
+                message = "Expected choice, noul or score"
+            fields.append({"loc": location, "type": item["type"], "msg" if public_jev else "message": message})
+        if public_jev:
+            return JSONResponse(status_code=422, content={"detail": fields})
         return JSONResponse(status_code=422, content={"detail": {
             "code": "VALIDATION_ERROR", "message": "Request validation failed", "errors": fields,
         }})
@@ -147,24 +126,12 @@ def create_app(settings: Settings | None = None, predictor: Predictor | None = N
 
     ApiKeyId = Annotated[int, Depends(api_key_id)]
 
-    def infer(payload: InferenceRequest, source: str, key_id: int | None) -> dict[str, Any]:
-        try:
-            router = get_router()
-        except Exception:
-            logger.exception("Failed to initialize ad-clf predictor")
+    def infer(payload: jev.JevRequest, source: str, key_id: int | None) -> dict[str, Any]:
+        if engine is None:
             raise error(503, "MODEL_UNAVAILABLE", "Model is unavailable")
-        served = router.served_ids()
-        if payload.model not in served:
-            raise error(422, "MODEL_NOT_AVAILABLE", "Installed models: " + ", ".join(served))
         started = time.monotonic()
         try:
-            overrides = {} if payload.max_len is None else {"max_len": payload.max_len}
-            result = router.predict(
-                payload.state,
-                {qid: q.model_dump(exclude_none=True) for qid, q in payload.questions.items()},
-                model=None if payload.model == "auto" else payload.model,
-                **overrides,
-            )
+            result = jev.predict(payload, engine)
             if not isinstance(result, dict) or not isinstance(result.get("answers"), dict):
                 raise ValueError("Laya returned invalid answers")
             usage = result["usage"]
@@ -174,6 +141,12 @@ def create_app(settings: Settings | None = None, predictor: Predictor | None = N
                 raise ValueError("Laya returned negative usage")
             if not isinstance(result.get("model"), str):
                 raise ValueError("Laya returned invalid model")
+        except HTTPException:
+            raise
+        except jev.TokenLimit as exc:
+            raise error(400, "max_tokens_exceeded", str(exc)) from exc
+        except jev.InvalidContent as exc:
+            raise error(400, "invalid_request", str(exc)) from exc
         except Exception as exc:
             logger.error("Laya inference failed: %s", type(exc).__name__, exc_info=True)
             raise error(503, "MODEL_UNAVAILABLE", "Model is unavailable")
@@ -190,8 +163,8 @@ def create_app(settings: Settings | None = None, predictor: Predictor | None = N
 
     @app.get("/health/ready")
     def ready() -> dict[str, str]:
-        if not _has_any_model(settings.model_dir):
-            raise error(503, "MODEL_UNAVAILABLE", "ad-clf model files are missing")
+        if engine is None:
+            raise error(503, "MODEL_UNAVAILABLE", "Model files are missing")
         return {"status": "ready"}
 
     @app.post("/internal/auth/login")
@@ -248,28 +221,7 @@ def create_app(settings: Settings | None = None, predictor: Predictor | None = N
 
     @app.get("/internal/models")
     def available_models(session: Session) -> dict[str, list[str]]:
-        router = router_holder.get("router")
-        if router is not None and hasattr(router, "served_ids"):
-            return {"models": router.served_ids()}
-        return {"models": served_model_ids(settings.model_dir)}
-
-    @app.get("/internal/models/catalog")
-    def model_catalog(session: Session) -> dict[str, Any]:
-        if manager is None:
-            raise error(422, "MODEL_NOT_DOWNLOADABLE", "Baked image: model is built in")
-        return manager.catalog()
-
-    @app.post("/internal/models/download")
-    def download_model(payload: ModelDownloadRequest, session: Session, _: WriteSession) -> dict[str, Any]:
-        if manager is None:
-            raise error(422, "MODEL_NOT_DOWNLOADABLE", "Baked image: model is built in")
-        return manager.download(payload.precision)
-
-    @app.get("/internal/models/download/status")
-    def download_status(session: Session) -> dict[str, Any]:
-        if manager is None:
-            return {"state": "baked", "precision": None, "error": None}
-        return manager.status()
+        return {"models": [jev.MODEL_ID] if engine is not None else []}
 
     @app.post("/internal/api-keys", status_code=201)
     def create_key(payload: CreateKeyRequest, session: Session, _: WriteSession) -> dict[str, Any]:
@@ -293,12 +245,22 @@ def create_app(settings: Settings | None = None, predictor: Predictor | None = N
             raise error(404, "KEY_NOT_FOUND", "Active API key not found")
         return {"ok": True}
 
+    @app.get("/v1/models")
+    def decision_models(key_id: ApiKeyId) -> dict[str, list[dict[str, str]]]:
+        if engine is None:
+            return {"models": []}
+        return {"models": [{
+            "name": jev.MODEL_ID,
+            "description": "Laya AD v3 for text decisions with 8192-token context support.",
+            "release_date": "2026-12-20",
+        }]}
+
     @app.post("/v1/systemone")
-    def systemone(key_id: ApiKeyId, payload: InferenceRequest) -> dict[str, Any]:
+    def systemone(key_id: ApiKeyId, payload: jev.JevRequest) -> dict[str, Any]:
         return infer(payload, "api_key", key_id)
 
     @app.post("/internal/playground")
-    def playground(payload: InferenceRequest, session: Session, _: WriteSession) -> dict[str, Any]:
+    def playground(payload: jev.JevRequest, session: Session, _: WriteSession) -> dict[str, Any]:
         return infer(payload, "playground", None)
 
     @app.get("/internal/usage")

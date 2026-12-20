@@ -2,6 +2,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,6 +72,8 @@ def test_partial_batch_flushes_without_shutdown(db):
 def test_blocked_storage_bounds_queue_and_shutdown(db, monkeypatch, caplog):
     entered = threading.Event()
     release = threading.Event()
+    elapsed = 0.0
+    monkeypatch.setattr('server.usage_writer.time', SimpleNamespace(monotonic=lambda: elapsed))
 
     def blocked_write(connection, batch):
         entered.set()
@@ -87,6 +90,7 @@ def test_blocked_storage_bounds_queue_and_shutdown(db, monkeypatch, caplog):
         assert sum(accepted) == 2
         assert writer.dropped == 18
         writer.stop()
+        elapsed += writer.shutdown_timeout
         assert writer._thread.is_alive()  # stop returned despite blocked I/O
         assert not writer.submit(event())
         with pytest.raises(RuntimeError, match='still running'):

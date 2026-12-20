@@ -44,7 +44,7 @@ export async function api<T>(path: string, options: RequestInit = {}, csrf?: str
     const unauthenticated = response.status === 401 && path.startsWith("/internal/") && path !== "/internal/auth/login"
     if (unauthenticated && requestSessionVersion === sessionVersion) setSession(null)
     const data = await response.json().catch(() => null)
-    throw new ApiError(response.status, data?.detail?.code || (unauthenticated ? "UNAUTHENTICATED" : undefined))
+    throw new ApiError(response.status, data?.detail?.code || data?.error?.code || (unauthenticated ? "UNAUTHENTICATED" : undefined))
   }
   const responseBody = await response.text()
   return (responseBody ? JSON.parse(responseBody) : undefined) as T

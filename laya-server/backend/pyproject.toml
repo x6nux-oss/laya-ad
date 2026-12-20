@@ -1,6 +1,6 @@
 [project]
 name = "laya-server"
-version = "0.1.0"
+version = "3.0.0"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.12"
 dependencies = [
@@ -8,7 +8,7 @@ dependencies = [
   "uvicorn==0.53.0",
   "argon2-cffi==25.1.0",
   "pydantic==2.13.5",
-  # ad-clf 后端依赖；torch 由镜像单独以 CPU 轮子安装（避免默认源拉 CUDA 版）
+  "laya==0.4.14",
   "transformers==5.20.2",
   "safetensors>=0.6.0",
 ]

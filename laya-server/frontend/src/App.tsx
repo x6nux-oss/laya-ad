@@ -3,7 +3,7 @@ import { Activity, BookOpen, ChartNoAxesColumn, Check, CircleHelp, Copy, KeyRoun
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { apiErrorMessage, useI18n, type Locale, type MessageKey, type Translate } from "./i18n"
-import { Playground, sampleRequest, type Model } from "./Playground"
+import { decisionExample, Playground } from "./Playground"
 import { api, ApiError, getSession, setSession, subscribeSession, type Session } from "./api"
 
 type ApiKey = { id: number; name: string; mask: string; created_at: string; revoked_at: string | null; last_used_at: string | null }
@@ -48,8 +48,20 @@ async function copyText(value: string): Promise<boolean> {
   }
 }
 
-function loadAvailableModels(): Promise<{ models: Model[] }> {
-  return api("/internal/models")
+function PlaygroundPage({ csrf }: { csrf: string }) {
+  const { t } = useI18n()
+  const [models, setModels] = useState<string[] | null>(null)
+  const [error, setError] = useState<unknown>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    api<{ models: string[] }>("/internal/models", { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setModels(Array.isArray(value?.models) ? value.models : []) })
+      .catch(cause => { if (!controller.signal.aborted) setError(cause) })
+    return () => controller.abort()
+  }, [])
+  if (error) return <p className="form-error" role="alert">{displayError(error, t)}</p>
+  if (!models) return <p role="status">{t("loading")}</p>
+  return <Playground availableModels={models} run={body => api("/internal/playground", { method: "POST", body }, csrf)} />
 }
 
 function useSession() {
@@ -140,7 +152,7 @@ function App() {
     </aside>
     <div className="main">
       <header className="topbar"><button className="menu-button" aria-label={t("openNavigation")} onClick={() => setMobileNav(true)}><Menu size={20} /></button><span>{title}</span><div className="topbar-controls"><span className="topbar-note">LAYA SERVER</span><LanguagePicker /></div></header>
-      <main className="content">{page === "home" ? <Home setPage={setPage} /> : page === "keys" ? <Keys csrf={session.csrf_token} /> : page === "usage" ? <UsagePage /> : page === "playground" ? <Playground run={body => api("/internal/playground", { method: "POST", body }, session.csrf_token)} loadModels={loadAvailableModels} /> : <Docs />}</main>
+      <main className="content">{page === "home" ? <Home setPage={setPage} /> : page === "keys" ? <Keys csrf={session.csrf_token} /> : page === "usage" ? <UsagePage /> : page === "docs" ? <Docs /> : <PlaygroundPage csrf={session.csrf_token} />}</main>
     </div>
     {mobileNav ? <button className="nav-backdrop" aria-label={t("closeNavigation")} onClick={() => setMobileNav(false)} /> : null}
   </div>
@@ -246,10 +258,19 @@ function UsagePage() {
 }
 
 function Docs() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  const example = decisionExample(locale)
   return <>
     <PageTitle title={t("documentation")} description={t("docsDescription")} />
-    <div className="docs"><h2>POST /v1/systemone</h2><p>{t("docsIntro")}</p><pre>{JSON.stringify(sampleRequest, null, 2)}</pre><h2>{t("docsMaxLenTitle")}</h2><p>{t("docsMaxLenDescription")}</p><pre>{JSON.stringify({ ...sampleRequest, max_len: 8192 }, null, 2)}</pre><h2>{t("docsResponse")}</h2><p>{t("docsResponseDescription")}</p><p className="docs-note"><CircleHelp size={16} /> {t("docsNote")}</p></div>
+    <div className="docs">
+      <h2>POST /v1/systemone</h2><p>{t("docsIntro")}</p>
+      <h2>{example.model}</h2><p>{t("playgroundDecisionLimits")} {t("docsDecisionRequest")}</p>
+      <p>{t("docsInputDescription")}</p>
+      <pre>{JSON.stringify(example, null, 2)}</pre>
+      <h2>{t("docsResponse")}</h2><p>{t("docsResponseDescription")}</p>
+      <p>{t("docsAdRisk")}</p>
+      <p className="docs-note"><CircleHelp size={16} aria-hidden="true" /> {t("docsNote")}</p>
+    </div>
   </>
 }
 

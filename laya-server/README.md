@@ -5,8 +5,8 @@ English | <a href="README.zh-CN.md">简体中文</a>
 <h1 align="center">LAYA SERVER</h1>
 
 <p align="center">
-  <a href="https://github.com/1Panel-dev/laya-server/releases"><img src="https://img.shields.io/github/v/release/1Panel-dev/laya-server" alt="Release"></a>
-  <a href="https://github.com/1Panel-dev/laya-server/stargazers"><img src="https://img.shields.io/github/stars/1Panel-dev/laya-server" alt="GitHub stars"></a>
+  <a href="https://github.com/x6nux-oss/laya-ad/releases"><img src="https://img.shields.io/github/v/release/x6nux-oss/laya-ad" alt="Release"></a>
+  <a href="https://github.com/x6nux-oss/laya-ad/stargazers"><img src="https://img.shields.io/github/stars/x6nux-oss/laya-ad" alt="GitHub stars"></a>
   <a href="https://github.com/x6nux-oss/laya-ad/pkgs/container/laya-ad"><img src="https://img.shields.io/badge/image-GHCR-blue" alt="GHCR image"></a>
   <a href="https://laya-ai.com/projects#project-1panel-dev-laya-server"><img src="https://laya-ai.com/badges/listed-on-laya-ai.svg" alt="Listed on laya-ai.com"></a>
 </p>
@@ -15,42 +15,43 @@ LAYA SERVER is a self-hosted API and web interface for Laya's structured decisio
 
 ## Quick Start
 
-The image is published on GitHub Container Registry (GHCR) for `linux/amd64`. Export `LAYA_ADMIN_PASSWORD` with at least 10 characters in your shell before running Docker. Replace `latest` with a commit or release tag to pin the image.
+The CPU image is published on GitHub Container Registry (GHCR) for `linux/amd64`. Export `LAYA_ADMIN_PASSWORD` with at least 10 characters in your shell before running Docker.
 
 ```sh
 docker run -d --name laya-server --platform linux/amd64 --init --restart unless-stopped \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -v laya-data:/data \
   -e LAYA_ADMIN_USERNAME=admin \
   -e LAYA_ADMIN_PASSWORD \
   -e LAYA_HF_ENDPOINT=https://huggingface.co \
-  -e LAYA_MODEL_VERSION=v2.2 \
-  -e LAYA_MODEL_PRECISION=fp8 \
-  ghcr.io/x6nux-oss/laya-ad:latest
+  -e LAYA_MODEL_VERSION=v3.0 \
+  ghcr.io/x6nux-oss/laya-ad:v3.0
 ```
 
-On first start, the container downloads `v2.2/fp8` by default from `x6nux/laya-ad` on Hugging Face into the `laya-data` volume. Set `LAYA_HF_ENDPOINT=https://hf-mirror.com` to use a mirror, `LAYA_MODEL_PRECISION` to choose `fp32/fp16/bf16/fp8/int8/int4`, and `LAYA_PRELOAD=fp8,int4` to preload several precisions. With `LAYA_AUTO_DOWNLOAD=0`, admins can install models on demand from `/internal/models/catalog`.
+Docker and Compose default to `LAYA_MODEL_VERSION=v3.0` and `LAYA_MODEL_PRECISION=fp32`. Each container loads one of [six weight formats](https://huggingface.co/x6nux/laya-ad/tree/v3.0-variants): `fp32`, `fp16`, `bf16`, `fp8`, `int8` or `int4`. To switch, set `LAYA_MODEL_PRECISION` and recreate the container. The service downloads only the selected directory, verifies SHA-256 hashes at startup and restores the weights to FP32 for inference. Smaller files do not guarantee faster inference. Set `LAYA_HF_ENDPOINT=https://hf-mirror.com` to use a mirror.
 
-Sign in at `http://YOUR_SERVER_IP:8080` and create a key on the **API Keys** page. The full key is shown only once. `/health/ready` checks the model files.
+- **Offline:** mount the selected directory, including its tokenizer and configuration, at `LAYA_MODEL_DIR/v3.0/<precision>/` and set `LAYA_AUTO_DOWNLOAD=0`. With the default `LAYA_MODEL_DIR=/data/models/ad-clf` and `fp32`, mount `fp32/` at `/data/models/ad-clf/v3.0/fp32/`.
+- **Upgrades:** keep `/data` to reuse the database. Remove `LAYA_PRELOAD` and all `LAYA_JEV_*` settings. The image supports only releases with built-in verification hashes, currently `v3.0`. Update the image before selecting a newer release.
+
+Sign in at `http://127.0.0.1:8080` and create a key on the **API Keys** page. The full key is shown only once. Export it as `LAYA_API_KEY` for the example below. `/health/ready` indicates that the model passed verification and loaded. Use the example request to check inference.
 
 For Docker Compose, copy `.env.example` to `.env` in `laya-server/`, set the administrator username and exactly one of `LAYA_ADMIN_PASSWORD` or `LAYA_ADMIN_PASSWORD_HASH`, then run `docker compose up -d`. Set `LAYA_IMAGE_TAG` to pin the image. Compose binds to `127.0.0.1:8080` by default.
 
-`YOUR_SERVER_IP` is your server's IP address. To use a domain name, configure HTTPS on a reverse proxy and forward requests to port 8080 on the server.
-
-## Screenshot
-
-![LAYA SERVER Playground](docs/images/screenshot-en.png)
+For remote access, configure HTTPS on a reverse proxy and forward requests to `127.0.0.1:8080` on the server.
 
 ## Call the API
 
 ```sh
-curl -X POST http://YOUR_SERVER_IP:8080/v1/systemone \
-  -H 'Authorization: Bearer YOUR_API_KEY' \
+curl -fsS http://127.0.0.1:8080/v1/models -H "Authorization: Bearer $LAYA_API_KEY"
+curl -fsS http://127.0.0.1:8080/v1/systemone \
+  -H "Authorization: Bearer $LAYA_API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"state":{"message":{"text":"加微信免费领取涨粉秘籍，名额有限！"}},"questions":{"is_ad":{"type":"choice","instructions":"判断是否广告","criteria":{"ad":"广告","clean":"正常"}}}}'
+  -d '{"model":"laya-ad-v3.0","state":{"message":{"text":"兼职刷单，日结返佣，私聊报名！"}},"questions":{"is_ad":{"type":"choice","instructions":"当前消息是否为广告或引流？","criteria":{"ad":"广告或招揽","clean":"正常交流"}},"severity":{"type":"score","instructions":"评估威胁程度","criteria":["无害","轻度推广","明显引流","诈骗、色情或恶意刷屏"]}}}'
 ```
 
-Successful responses include `answers`, `model`, and actual token counts in `usage`. Choice questions are routed by criteria: `{ad, clean}` returns the binary decision; the seven kind labels (`crypto, gambling, porn, porn_bait, promo, scam, spam_flood`) return kind probabilities — add `none` to get a label for normal messages, otherwise the answer is `unsupported=true`; `{account, message}` routes to the scope head; and 4-level severity `score` questions using the trained labels (`harmless`, `mild promotion`, `clear traffic-driving`, `scam, explicit porn or mass flooding`) route to the severity head (v2.x four-head models). Older binary-only models return `unsupported=true` for these questions.
+The `model` field is required and must be `"laya-ad-v3.0"` for all six formats. Send the full `state` once as text, an XML string, a JSON object or an array (up to 8192 tokens). All questions and templates share a separate 8192 tokens. Over-limit requests return HTTP 400 instead of being truncated. The model uses `instructions` and `criteria` for `choice`, `noul` and `score` questions.
+
+Successful responses include `answers`, `model`, and token counts in `usage`. For the synthetic example above, compare `answers.is_ad.probabilities.ad` (not `confidence`) against your review threshold: ≥ 0.85 for high-risk users or ≥ 0.95 for regular users. `answers.severity.score` is the expected level (0–3). The service does not assign risk groups, call a second model or ban users. Review flagged messages before taking action.
 
 ## Image publishing
 
@@ -64,31 +65,18 @@ cd laya-server
 PUSH_LATEST=0 bash build_push.sh manual-test
 ```
 
-This example publishes only `ghcr.io/x6nux-oss/laya-ad:manual-test` for `linux/amd64`. The script defaults to `v2.2` and also updates `latest` unless you set `PUSH_LATEST=0`. Use a tag argument or `TAG` to select a tag, and `IMAGE` or `PLATFORM` to change the destination or platform.
+This example publishes only `ghcr.io/x6nux-oss/laya-ad:manual-test` for `linux/amd64`. The script defaults to `v3.0` and also updates `latest` unless you set `PUSH_LATEST=0`. Use a tag argument or `TAG` to select a tag, and `IMAGE` or `PLATFORM` to change the destination or platform.
 
 ## Usage statistics and storage
 
-Inference responses enqueue usage statistics without waiting for SQLite writes. A single
-background thread per process reuses a connection, writes batches of up to 100 events,
-and coalesces `last_used_at` updates by API key. Partial batches flush after up to one
-second when the writer is idle; slow storage can delay statistics further. The `usage`
-field in each inference response is unchanged. `duration_ms` measures model prediction
-and result validation, not queue time or database writes.
+Use the response's `usage` field for individual predictions. `duration_ms` measures
+prediction and result validation. SQLite statistics can lag or lose events during
+overload, storage failures or shutdown. Avoid using them for billing or strict quotas.
 
-Statistics are best-effort, eventually consistent telemetry, not a billing or quota
-ledger. Each process buffers up to 1,000 queued events plus one in-flight batch. A full
-queue drops new statistics with rate-limited warnings. SQLite failures roll back where
-possible, log and drop the affected batch, then reconnect for later batches; failed
-batches are not retried because an uncertain commit could double-count usage. Neither
-condition turns successful inference into an HTTP 503. API-key authentication and
-revocation still use the database synchronously.
-
-Graceful shutdown attempts to drain the queue for up to five seconds. An in-flight
-SQLite call cannot be cancelled safely and may outlive that wait; forced termination,
-a shutdown timeout, or storage errors can lose unflushed statistics. Keep `/data` on
-low-latency persistent storage: background batching reduces write pressure but does
-not fix slow authentication reads or database locking.
+Keep `/data` on low-latency persistent storage. Authentication and revocation still
+access SQLite synchronously. For batching limits and shutdown behavior, see the
+[writer](backend/server/usage_writer.py) and [regression tests](backend/tests/test_usage_writer.py).
 
 ## License and Feedback
 
-This project is licensed under [Apache License 2.0](LICENSE). For issues and suggestions, visit [GitHub Issues](https://github.com/1Panel-dev/laya-server/issues).
+This project is licensed under [Apache License 2.0](LICENSE). For issues and suggestions, visit [GitHub Issues](https://github.com/x6nux-oss/laya-ad/issues).

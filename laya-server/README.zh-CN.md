@@ -5,8 +5,8 @@
 <h1 align="center">LAYA SERVER</h1>
 
 <p align="center">
-  <a href="https://github.com/1Panel-dev/laya-server/releases"><img src="https://img.shields.io/github/v/release/1Panel-dev/laya-server" alt="Release"></a>
-  <a href="https://github.com/1Panel-dev/laya-server/stargazers"><img src="https://img.shields.io/github/stars/1Panel-dev/laya-server" alt="GitHub stars"></a>
+  <a href="https://github.com/x6nux-oss/laya-ad/releases"><img src="https://img.shields.io/github/v/release/x6nux-oss/laya-ad" alt="Release"></a>
+  <a href="https://github.com/x6nux-oss/laya-ad/stargazers"><img src="https://img.shields.io/github/stars/x6nux-oss/laya-ad" alt="GitHub stars"></a>
   <a href="https://github.com/x6nux-oss/laya-ad/pkgs/container/laya-ad"><img src="https://img.shields.io/badge/image-GHCR-blue" alt="GHCR 镜像"></a>
   <a href="https://laya-ai.com/projects#project-1panel-dev-laya-server"><img src="https://laya-ai.com/badges/listed-on-laya-ai.svg" alt="Listed on laya-ai.com"></a>
 </p>
@@ -15,42 +15,43 @@ LAYA SERVER 是 Laya 结构化决策模型的自托管 API 与 Web 界面，兼�
 
 ## 快速开始
 
-镜像发布到 GitHub Container Registry（GHCR），支持 `linux/amd64`。先在当前 shell 导出 `LAYA_ADMIN_PASSWORD`（至少 10 个字符），再运行 Docker。可以把 `latest` 换成提交或版本标签来固定镜像。
+CPU 镜像发布到 GitHub Container Registry（GHCR），支持 `linux/amd64`。先在当前 shell 导出 `LAYA_ADMIN_PASSWORD`（至少 10 个字符），再运行 Docker。
 
 ```sh
 docker run -d --name laya-server --platform linux/amd64 --init --restart unless-stopped \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -v laya-data:/data \
   -e LAYA_ADMIN_USERNAME=admin \
   -e LAYA_ADMIN_PASSWORD \
   -e LAYA_HF_ENDPOINT=https://huggingface.co \
-  -e LAYA_MODEL_VERSION=v2.2 \
-  -e LAYA_MODEL_PRECISION=fp8 \
-  ghcr.io/x6nux-oss/laya-ad:latest
+  -e LAYA_MODEL_VERSION=v3.0 \
+  ghcr.io/x6nux-oss/laya-ad:v3.0
 ```
 
-容器首次启动时从 Hugging Face 的 `x6nux/laya-ad` 下载模型到 `laya-data` 卷，默认 `v2.2/fp8`。设 `LAYA_HF_ENDPOINT=https://hf-mirror.com` 可切换镜像站，`LAYA_MODEL_PRECISION` 可选 `fp32/fp16/bf16/fp8/int8/int4`，`LAYA_PRELOAD=fp8,int4` 可一次预载多个精度。设 `LAYA_AUTO_DOWNLOAD=0` 后，管理员可以在 `/internal/models/catalog` 按需安装。
+Docker 和 Compose 默认使用 `LAYA_MODEL_VERSION=v3.0` 和 `LAYA_MODEL_PRECISION=fp32`。每个容器只加载[六种权重精度](https://huggingface.co/x6nux/laya-ad/tree/v3.0-variants)中的一种：`fp32`、`fp16`、`bf16`、`fp8`、`int8` 或 `int4`。修改 `LAYA_MODEL_PRECISION` 后重建容器即可切换。服务只下载所选目录，每次启动校验 SHA-256。加载时将权重还原为 FP32 计算，文件更小不代表推理更快。设 `LAYA_HF_ENDPOINT=https://hf-mirror.com` 可切换镜像站。
 
-访问 `http://YOUR_SERVER_IP:8080` 登录，在 **API Keys** 页面创建密钥。完整密钥只显示一次。`/health/ready` 可检查模型文件。
+- **离线部署**：将所选精度的完整目录（含分词器和配置）挂载到 `LAYA_MODEL_DIR/v3.0/<precision>/`，设置 `LAYA_AUTO_DOWNLOAD=0`。默认 `LAYA_MODEL_DIR=/data/models/ad-clf`，使用 `fp32` 时将 `fp32/` 挂载至 `/data/models/ad-clf/v3.0/fp32/`。
+- **升级**：保留原有 `/data` 卷即可沿用数据库。请移除 `LAYA_PRELOAD` 和全部 `LAYA_JEV_*` 设置。只支持镜像内置校验信息的已发布版本，当前仅 `v3.0`。后续使用新版本前需更新镜像。
+
+访问 `http://127.0.0.1:8080` 登录，在 **API Keys** 页面创建密钥。完整密钥只显示一次，请将其导出为 `LAYA_API_KEY` 供下方示例使用。`/health/ready` 表示模型已通过校验并加载，实际推理请用下方请求验证。
 
 使用 Docker Compose 时，在 `laya-server/` 将 `.env.example` 复制为 `.env`，设置管理员用户名，并在 `LAYA_ADMIN_PASSWORD` 和 `LAYA_ADMIN_PASSWORD_HASH` 中二选一，然后运行 `docker compose up -d`。用 `LAYA_IMAGE_TAG` 固定镜像标签。Compose 默认监听 `127.0.0.1:8080`。
 
-`YOUR_SERVER_IP` 是服务器 IP。若通过域名访问，可在反向代理上配置 HTTPS 并转发到服务器的 8080 端口。
-
-## 界面截图
-
-![LAYA SERVER 控制台](docs/images/screenshot-cn.png)
+若需远程访问，可在反向代理上配置 HTTPS 并转发到服务器的 `127.0.0.1:8080`。
 
 ## 调用 API
 
 ```sh
-curl -X POST http://YOUR_SERVER_IP:8080/v1/systemone \
-  -H 'Authorization: Bearer YOUR_API_KEY' \
+curl -fsS http://127.0.0.1:8080/v1/models -H "Authorization: Bearer $LAYA_API_KEY"
+curl -fsS http://127.0.0.1:8080/v1/systemone \
+  -H "Authorization: Bearer $LAYA_API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"state":{"message":{"text":"加微信免费领取涨粉秘籍，名额有限！"}},"questions":{"is_ad":{"type":"choice","instructions":"判断是否广告","criteria":{"ad":"广告","clean":"正常"}}}}'
+  -d '{"model":"laya-ad-v3.0","state":{"message":{"text":"兼职刷单，日结返佣，私聊报名！"}},"questions":{"is_ad":{"type":"choice","instructions":"当前消息是否为广告或引流？","criteria":{"ad":"广告或招揽","clean":"正常交流"}},"severity":{"type":"score","instructions":"评估威胁程度","criteria":["无害","轻度推广","明显引流","诈骗、色情或恶意刷屏"]}}}'
 ```
 
-成功响应包含 `answers`、`model` 和实际的 `usage` token 计数。choice 题按 criteria 路由：`{ad, clean}` 返回二分类结果；7 类标签（`crypto, gambling, porn, porn_bait, promo, scam, spam_flood`）返回细类概率——正常消息需要在 criteria 里额外加 `none`，否则返回 `unsupported=true`；`{account, message}` 走 scope 头；4 档 severity `score` 使用训练标签（`harmless`、`mild promotion`、`clear traffic-driving`、`scam, explicit porn or mass flooding`）时走 severity 头（v2.x 四头模型）。旧版纯二分类模型对这类请求返回 `unsupported=true`。
+`model` 必填，六种精度均使用 `"laya-ad-v3.0"`。完整上下文通过 `state` 一次传入，支持文本、XML 字符串、JSON 对象或数组，上限 8192 tokens。所有问题和模板另有合计 8192 tokens 的预算，超限返回 HTTP 400，不截断。模型根据 `instructions` 和 `criteria` 回答 `choice`、`noul`、`score` 问题。
+
+成功响应包含 `answers`、`model` 和实际的 `usage` token 计数。以上虚构示例用 `answers.is_ad.probabilities.ad`（不是 `confidence`）初筛：高危用户 ≥ 0.85，普通用户 ≥ 0.95。`answers.severity.score` 是威胁等级的期望值（0–3），可辅助复核。服务不判断用户分群，不调用外部大模型，也不自动封禁。请在处置前复核。
 
 ## 镜像发布
 
@@ -64,26 +65,14 @@ cd laya-server
 PUSH_LATEST=0 bash build_push.sh manual-test
 ```
 
-示例只发布 `linux/amd64` 的 `ghcr.io/x6nux-oss/laya-ad:manual-test`。脚本默认标签为 `v2.2`，并会同时更新 `latest`，设置 `PUSH_LATEST=0` 可只推送指定标签。可用位置参数或 `TAG` 指定标签，用 `IMAGE` 和 `PLATFORM` 覆盖镜像地址与平台。
+示例只发布 `linux/amd64` 的 `ghcr.io/x6nux-oss/laya-ad:manual-test`。脚本默认标签为 `v3.0`，并会同时更新 `latest`，设置 `PUSH_LATEST=0` 可只推送指定标签。可用位置参数或 `TAG` 指定标签，用 `IMAGE` 和 `PLATFORM` 覆盖镜像地址与平台。
 
 ## 许可与反馈
 
-本项目采用 [Apache License 2.0](LICENSE) 许可证。问题和建议请提交至 [GitHub Issues](https://github.com/1Panel-dev/laya-server/issues)。
+本项目采用 [Apache License 2.0](LICENSE) 许可证。问题和建议请提交至 [GitHub Issues](https://github.com/x6nux-oss/laya-ad/issues)。
 
 ## 用量统计与存储
 
-推理成功后将统计放入内存队列即可返回，不等待 SQLite 写入。每个进程使用一个后台
-线程复用连接，每批最多写入 100 条记录，并合并同一个 API key 的 `last_used_at`
-更新。写入线程空闲时，不满一批的记录最多等待 1 秒开始写入；存储缓慢时统计会进一步
-延迟。响应中的 `usage` 字段保持不变，`duration_ms` 只计算模型调用及结果校验时间，
-不包含排队和数据库写入时间。
+单次用量见响应中的 `usage`。`duration_ms` 只计推理及结果校验时间。SQLite 异步统计可能延迟，过载、存储故障或停机时可能丢失记录，不适合计费或严格配额。
 
-统计采用尽力记录、最终一致的方式，不适合作为计费或严格配额账本。每个进程最多缓存
-1,000 条待写记录，另有一个正在处理的批次。队列满时丢弃新统计并限频记录警告。
-SQLite 写入失败时尽可能回滚，记录错误并丢弃该批次，后续批次重新连接；不重试失败
-批次，以免提交结果不确定时重复计数。这些情况不会让成功的推理返回 HTTP 503。
-API key 验证及撤销仍同步访问数据库。
-
-正常停机时最多等待 5 秒清空队列。已经执行中的 SQLite 调用无法安全取消，可能超过
-该等待时间；强制终止、停机超时或存储错误可能导致尚未保存的统计丢失。`/data` 仍应
-使用低延迟的持久化存储，后台批量写入不能解决鉴权读取缓慢或数据库锁竞争问题。
+密钥验证和撤销仍同步访问 SQLite。建议将 `/data` 放在低延迟的持久化存储上。批量限制与停机行为见[写入器](backend/server/usage_writer.py)和[回归测试](backend/tests/test_usage_writer.py)。

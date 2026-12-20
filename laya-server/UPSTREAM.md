@@ -5,16 +5,10 @@
 
 ## 本分支相对上游的改动
 
-1. **ad-clf 后端**（`LAYA_BACKEND=ad-clf` 启用）：接入 laya-ad 微调的 mmBERT 中文广告二分类模型，
-   通过 `/v1/systemone` Jev 兼容 API 提供判定；`is_ad` 形状题目（choice{ad,clean}、
-   与广告相关的 noul）由分类器回答，其余题目返回 `unsupported: true` 的中性答案，
-   调用方可走自有兜底，绝不冒充判断。
-2. **全精度变体**：fp32/fp16/bf16/fp8/int8/int4 safetensors 变体（`quant_loader.py`
-   统一加载，int8/int4 自动反量化）。六种精度共用一个镜像，首次启动时从 Hugging Face 的
-   `x6nux/laya-ad` 下载到 `/data/models/ad-clf`。默认版本为 `v2.2`，精度为 `fp8`。
-3. **CPU 优化**（来自 laya-ad 工作流实测）：请求动态微批（`LAYA_AD_BATCH`/`LAYA_AD_BATCH_WINDOW_MS`）、
-   CPU 线程数 `LAYA_CPU_THREADS`（默认逻辑核一半，Zen5 实测最优档）、bf16 推理。
-   100 并发整批 ≤1s SLO 实测通过（Ryzen 7 9700X 半核）。
+1. **Jev v3.0**：[Laya 中文广告初筛模型](https://huggingface.co/x6nux/laya-ad/tree/v3.0-variants)提供 `fp32`、`fp16`、`bf16`、`fp8`、`int8`、`int4` 六种权重精度。
+   默认 `LAYA_MODEL_PRECISION=fp32`。每次只加载一种，统一还原为 FP32 计算，不保证推理加速。
+   通过 `/v1/systemone` 显式请求 `laya-ad-v3.0`，支持共享上下文、字形和读音特征。配置和示例见[服务手册](README.zh-CN.md)。
+2. **版本校验**：只支持镜像内置 SHA-256 校验信息的已发布版本，当前为 `v3.0`。升级时保留 `/data` 卷即可沿用数据库。使用新模型版本前需更新镜像。
 
 GitHub Actions 将 `linux/amd64` 镜像发布到 `ghcr.io/x6nux-oss/laya-ad`。推送到 `main` 发布
 `latest` 和 `sha-<short>`，推送 `v*` Git 标签发布同名镜像标签。

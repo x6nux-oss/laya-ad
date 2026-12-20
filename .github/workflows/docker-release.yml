@@ -50,6 +50,68 @@ jobs:
           curl -fsS --retry 30 --retry-delay 2 --retry-all-errors "$url/health/live" | jq -e '.status == "ok"'
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/health/ready")" = 503
           curl -fsS "$url/" | grep -F '<div id="root">'
+      - name: Smoke test v3.0 INT8 download and Jev inference
+        run: |
+          set -euo pipefail
+          LAYA_ADMIN_PASSWORD="$(openssl rand -hex 24)"
+          export LAYA_ADMIN_PASSWORD
+          docker run -d --name laya-int8 -p 127.0.0.1::8080 \
+            -e LAYA_ADMIN_USERNAME=smoke -e LAYA_ADMIN_PASSWORD \
+            -e LAYA_MODEL_PRECISION=int8 laya-release:smoke
+          trap 'docker rm -fv laya-int8' EXIT
+          url="http://$(docker port laya-int8 8080/tcp)"
+          curl -fsS --retry 100 --retry-delay 3 --retry-all-errors --retry-max-time 300 \
+            --max-time 5 "$url/health/ready" | jq -e '.status == "ready"'
+          python3 -I - "$url" <<'PY'
+          import json
+          import math
+          import os
+          import sys
+          from http.cookiejar import CookieJar
+          from urllib.error import HTTPError
+          from urllib.request import HTTPCookieProcessor, Request, build_opener
+
+          cookies = CookieJar()
+          session = build_opener(HTTPCookieProcessor(cookies))
+
+          def request(path, body=None, headers=None, expected=200):
+              data = json.dumps(body).encode() if body is not None else None
+              req = Request(sys.argv[1] + path, data, {"Content-Type": "application/json", **(headers or {})})
+              try:
+                  with session.open(req, timeout=120) as response:
+                      assert response.status == expected, f"{path}: expected {expected}, got {response.status}"
+                      return json.load(response)
+              except HTTPError as error:
+                  if error.code != expected:
+                      raise
+
+          request("/internal/auth/login", {"username": "smoke", "password": os.environ["LAYA_ADMIN_PASSWORD"]})
+          csrf = next(cookie.value for cookie in cookies if cookie.name == "laya_csrf")
+          key = request("/internal/api-keys", {"name": "smoke"}, {"X-CSRF-Token": csrf}, expected=201)["key"]
+          cookies.clear()
+          bearer = {"Authorization": "Bearer " + key}
+          model = "laya-ad-v3.0"
+          models = request("/v1/models", headers=bearer)["models"]
+          assert [item["name"] for item in models] == [model]
+          payload = {
+              "model": model,
+              "state": {"message": {"text": "兼职刷单，日结返佣，私聊报名！"}},
+              "questions": {"is_ad": {
+                  "type": "choice", "instructions": "当前消息是否为广告或引流？",
+                  "criteria": {"ad": "广告或招揽", "clean": "正常交流"},
+              }},
+          }
+          result = request("/v1/systemone", payload, bearer)
+          assert result["model"] == model
+          answer = result["answers"]["is_ad"]
+          probabilities = answer["probabilities"]
+          assert answer["type"] == "choice" and answer["choice"] in probabilities
+          assert probabilities.keys() == {"ad", "clean"}
+          assert all(0 <= value <= 1 for value in probabilities.values())
+          assert math.isclose(sum(probabilities.values()), 1.0, abs_tol=1e-6)
+          for unsupported in ("auto", "laya-v2.3-fp8"):
+              request("/v1/systemone", {**payload, "model": unsupported}, bearer, expected=422)
+          PY
       - name: Sign in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
