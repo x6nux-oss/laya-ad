@@ -25,12 +25,12 @@ docker run -d --name laya-server --platform linux/amd64 --init --restart unless-
   -e LAYA_ADMIN_PASSWORD \
   -e LAYA_HF_ENDPOINT=https://huggingface.co \
   -e LAYA_MODEL_VERSION=v3.0 \
-  ghcr.io/x6nux-oss/laya-ad:v3.0
+  ghcr.io/x6nux-oss/laya-ad:v3.0.1
 ```
 
-Docker 和 Compose 默认使用 `LAYA_MODEL_VERSION=v3.0` 和 `LAYA_MODEL_PRECISION=fp32`。每个容器只加载[六种权重精度](https://huggingface.co/x6nux/laya-ad/tree/v3.0-variants)中的一种：`fp32`、`fp16`、`bf16`、`fp8`、`int8` 或 `int4`。修改 `LAYA_MODEL_PRECISION` 后重建容器即可切换。服务只下载所选目录，每次启动校验 SHA-256。加载时将权重还原为 FP32 计算，文件更小不代表推理更快。设 `LAYA_HF_ENDPOINT=https://hf-mirror.com` 可切换镜像站。
+从镜像 `v3.0.1` 起，Docker 和 Compose 默认使用 `LAYA_MODEL_VERSION=v3.0` 和 `LAYA_MODEL_PRECISION=fp8`。每个容器只加载[六种权重精度](https://huggingface.co/x6nux/laya-ad/tree/v3.0-variants)中的一种：`fp32`、`fp16`、`bf16`、`fp8`、`int8` 或 `int4`。已有 `.env` 或 Compose 配置会覆盖默认值。要切换到 FP8，请设置 `LAYA_MODEL_PRECISION=fp8` 并重新创建容器。服务只下载所选目录，每次启动校验 SHA-256。加载时将权重还原为 FP32 计算，文件更小不代表推理更快。设 `LAYA_HF_ENDPOINT=https://hf-mirror.com` 可切换镜像站。
 
-- **离线部署**：将所选精度的完整目录（含分词器和配置）挂载到 `LAYA_MODEL_DIR/v3.0/<precision>/`，设置 `LAYA_AUTO_DOWNLOAD=0`。默认 `LAYA_MODEL_DIR=/data/models/ad-clf`，使用 `fp32` 时将 `fp32/` 挂载至 `/data/models/ad-clf/v3.0/fp32/`。
+- **离线部署**：将所选精度的完整目录（含分词器和配置）挂载到 `LAYA_MODEL_DIR/v3.0/<precision>/`，设置 `LAYA_AUTO_DOWNLOAD=0`。默认配置下将 `fp8/` 挂载至 `/data/models/ad-clf/v3.0/fp8/`。
 - **升级**：保留原有 `/data` 卷即可沿用数据库。请移除 `LAYA_PRELOAD` 和全部 `LAYA_JEV_*` 设置。只支持镜像内置校验信息的已发布版本，当前仅 `v3.0`。后续使用新版本前需更新镜像。
 
 访问 `http://127.0.0.1:8080` 登录，在 **API Keys** 页面创建密钥。完整密钥只显示一次，请将其导出为 `LAYA_API_KEY` 供下方示例使用。`/health/ready` 表示模型已通过校验并加载，实际推理请用下方请求验证。
@@ -65,7 +65,7 @@ cd laya-server
 PUSH_LATEST=0 bash build_push.sh manual-test
 ```
 
-示例只发布 `linux/amd64` 的 `ghcr.io/x6nux-oss/laya-ad:manual-test`。脚本默认标签为 `v3.0`，并会同时更新 `latest`，设置 `PUSH_LATEST=0` 可只推送指定标签。可用位置参数或 `TAG` 指定标签，用 `IMAGE` 和 `PLATFORM` 覆盖镜像地址与平台。
+示例只发布 `linux/amd64` 的 `ghcr.io/x6nux-oss/laya-ad:manual-test`。脚本默认标签为 `v3.0.1`，并会同时更新 `latest`，设置 `PUSH_LATEST=0` 可只推送指定标签。可用位置参数或 `TAG` 指定标签，用 `IMAGE` 和 `PLATFORM` 覆盖镜像地址与平台。
 
 ## 许可与反馈
 

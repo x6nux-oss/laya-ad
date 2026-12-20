@@ -13,7 +13,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     LAYA_DATABASE_PATH=/data/laya.sqlite3 \
     LAYA_FRONTEND_DIR=/app/frontend/dist \
     LAYA_MODEL_DIR=/data/models/ad-clf \
-    LAYA_MODEL_VERSION=v3.0 LAYA_MODEL_PRECISION=fp32 LAYA_AUTO_DOWNLOAD=1
+    LAYA_MODEL_VERSION=v3.0 LAYA_MODEL_PRECISION=fp8 LAYA_AUTO_DOWNLOAD=1
 WORKDIR /app
 RUN pip install --no-cache-dir torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir transformers==5.20.2 "safetensors>=0.6.0" laya==0.4.14 \

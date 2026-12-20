@@ -40,7 +40,7 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Check Compose, API and web UI
         run: |
-          docker compose -f laya-server/compose.yaml config --quiet
+          docker compose -f laya-server/compose.yaml config --format json | jq -e '.services.app.environment.LAYA_MODEL_PRECISION == "fp8"'
           export LAYA_ADMIN_PASSWORD="$(openssl rand -hex 24)"
           docker run -d --name laya-smoke -p 127.0.0.1::8080 --tmpfs /data \
             -e LAYA_ADMIN_USERNAME=smoke -e LAYA_ADMIN_PASSWORD \
@@ -48,6 +48,7 @@ jobs:
           trap 'docker logs laya-smoke; docker rm -f laya-smoke' EXIT
           url="http://$(docker port laya-smoke 8080/tcp)"
           curl -fsS --retry 30 --retry-delay 2 --retry-all-errors "$url/health/live" | jq -e '.status == "ok"'
+          docker exec laya-smoke printenv LAYA_MODEL_PRECISION | grep -Fx fp8
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/health/ready")" = 503
           curl -fsS "$url/" | grep -F '<div id="root">'
       - name: Smoke test v3.0 INT8 download and Jev inference

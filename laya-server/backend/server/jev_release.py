@@ -37,7 +37,7 @@ def release_files(precision):
 def prepare_release(root: Path, device):
     if os.getenv("LAYA_MODEL_VERSION", VERSION) != VERSION:
         raise RuntimeError(f"This image requires LAYA_MODEL_VERSION={VERSION}")
-    precision = os.getenv("LAYA_MODEL_PRECISION", "fp32")
+    precision = os.getenv("LAYA_MODEL_PRECISION", "fp8")
     if precision not in WEIGHTS:
         raise RuntimeError("Invalid LAYA_MODEL_PRECISION")
     if any(os.getenv(name) for name in ("LAYA_PRELOAD", "LAYA_JEV_BASE_DIR", "LAYA_JEV_ADAPTER_DIR")):

@@ -40,10 +40,13 @@ def test_rejects_unsafe_download_endpoint(tmp_path, monkeypatch, endpoint):
         jev_release.prepare_release(tmp_path, "cpu")
 
 
-@pytest.mark.parametrize("precision", ["fp32", "fp16", "bf16", "fp8", "int8", "int4"])
+@pytest.mark.parametrize("precision", [None, "fp32", "fp16", "bf16", "fp8", "int8", "int4"])
 def test_downloads_only_selected_precision_and_reuses_cache(tmp_path, monkeypatch, precision):
     monkeypatch.setenv("LAYA_AUTO_DOWNLOAD", "1")
-    monkeypatch.setenv("LAYA_MODEL_PRECISION", precision)
+    if precision is None:
+        precision = "fp8"
+    else:
+        monkeypatch.setenv("LAYA_MODEL_PRECISION", precision)
     root = tmp_path / jev_release.VERSION
     downloaded = []
 
@@ -67,6 +70,7 @@ def test_downloads_only_selected_precision_and_reuses_cache(tmp_path, monkeypatc
 
 
 def test_corrupt_weight_rejected_before_model_creation(tmp_path, monkeypatch):
+    monkeypatch.setenv("LAYA_MODEL_PRECISION", "fp32")
     directory = tmp_path / jev_release.VERSION / "fp32"
     hashes = jev_release.release_files("fp32")
     for name in hashes:

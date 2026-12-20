@@ -25,12 +25,12 @@ docker run -d --name laya-server --platform linux/amd64 --init --restart unless-
   -e LAYA_ADMIN_PASSWORD \
   -e LAYA_HF_ENDPOINT=https://huggingface.co \
   -e LAYA_MODEL_VERSION=v3.0 \
-  ghcr.io/x6nux-oss/laya-ad:v3.0
+  ghcr.io/x6nux-oss/laya-ad:v3.0.1
 ```
 
-Docker and Compose default to `LAYA_MODEL_VERSION=v3.0` and `LAYA_MODEL_PRECISION=fp32`. Each container loads one of [six weight formats](https://huggingface.co/x6nux/laya-ad/tree/v3.0-variants): `fp32`, `fp16`, `bf16`, `fp8`, `int8` or `int4`. To switch, set `LAYA_MODEL_PRECISION` and recreate the container. The service downloads only the selected directory, verifies SHA-256 hashes at startup and restores the weights to FP32 for inference. Smaller files do not guarantee faster inference. Set `LAYA_HF_ENDPOINT=https://hf-mirror.com` to use a mirror.
+Starting with image `v3.0.1`, Docker and Compose default to `LAYA_MODEL_VERSION=v3.0` and `LAYA_MODEL_PRECISION=fp8`. Each container loads one of [six weight formats](https://huggingface.co/x6nux/laya-ad/tree/v3.0-variants): `fp32`, `fp16`, `bf16`, `fp8`, `int8` or `int4`. Existing `.env` or Compose settings override the default. To switch to FP8, set `LAYA_MODEL_PRECISION=fp8` and recreate the container. The service downloads only the selected directory, verifies SHA-256 hashes at startup and restores the weights to FP32 for inference. Smaller files do not guarantee faster inference. Set `LAYA_HF_ENDPOINT=https://hf-mirror.com` to use a mirror.
 
-- **Offline:** mount the selected directory, including its tokenizer and configuration, at `LAYA_MODEL_DIR/v3.0/<precision>/` and set `LAYA_AUTO_DOWNLOAD=0`. With the default `LAYA_MODEL_DIR=/data/models/ad-clf` and `fp32`, mount `fp32/` at `/data/models/ad-clf/v3.0/fp32/`.
+- **Offline:** mount the selected directory, including its tokenizer and configuration, at `LAYA_MODEL_DIR/v3.0/<precision>/` and set `LAYA_AUTO_DOWNLOAD=0`. With the defaults, mount `fp8/` at `/data/models/ad-clf/v3.0/fp8/`.
 - **Upgrades:** keep `/data` to reuse the database. Remove `LAYA_PRELOAD` and all `LAYA_JEV_*` settings. The image supports only releases with built-in verification hashes, currently `v3.0`. Update the image before selecting a newer release.
 
 Sign in at `http://127.0.0.1:8080` and create a key on the **API Keys** page. The full key is shown only once. Export it as `LAYA_API_KEY` for the example below. `/health/ready` indicates that the model passed verification and loaded. Use the example request to check inference.
@@ -65,7 +65,7 @@ cd laya-server
 PUSH_LATEST=0 bash build_push.sh manual-test
 ```
 
-This example publishes only `ghcr.io/x6nux-oss/laya-ad:manual-test` for `linux/amd64`. The script defaults to `v3.0` and also updates `latest` unless you set `PUSH_LATEST=0`. Use a tag argument or `TAG` to select a tag, and `IMAGE` or `PLATFORM` to change the destination or platform.
+This example publishes only `ghcr.io/x6nux-oss/laya-ad:manual-test` for `linux/amd64`. The script defaults to `v3.0.1` and also updates `latest` unless you set `PUSH_LATEST=0`. Use a tag argument or `TAG` to select a tag, and `IMAGE` or `PLATFORM` to change the destination or platform.
 
 ## Usage statistics and storage
 
