@@ -61,7 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(RequestValidationError)
     def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         is_jev = (request.url.path in ("/v1/systemone", "/internal/playground") and isinstance(exc.body, dict)
-                  and exc.body.get("model") == jev.MODEL_ID)
+                  and exc.body.get("model") in (jev.MODEL_ID, jev.V30_MODEL_ID))
         public_jev = is_jev and request.url.path == "/v1/systemone"
         fields = []
         for item in exc.errors():
@@ -130,6 +130,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if engine is None:
             raise error(503, "MODEL_UNAVAILABLE", "Model is unavailable")
         started = time.monotonic()
+        owner = jev.question_cache_owner.set(key_id)
         try:
             result = jev.predict(payload, engine)
             if not isinstance(result, dict) or not isinstance(result.get("answers"), dict):
@@ -139,10 +140,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise ValueError("Laya returned invalid usage")
             if usage["input_tokens"] < 0 or usage["output_tokens"] < 0:
                 raise ValueError("Laya returned negative usage")
-            if not isinstance(result.get("model"), str):
+            if result.get("model") != payload.model:
                 raise ValueError("Laya returned invalid model")
         except HTTPException:
             raise
+        except jev.ModelMismatch as exc:
+            raise error(422, "MODEL_MISMATCH", str(exc)) from exc
         except jev.TokenLimit as exc:
             raise error(400, "max_tokens_exceeded", str(exc)) from exc
         except jev.InvalidContent as exc:
@@ -150,6 +153,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception as exc:
             logger.error("Laya inference failed: %s", type(exc).__name__, exc_info=True)
             raise error(503, "MODEL_UNAVAILABLE", "Model is unavailable")
+        finally:
+            jev.question_cache_owner.reset(owner)
         duration_ms = round((time.monotonic() - started) * 1000)
         usage_writer.submit(UsageEvent(
             utc_now(), source, key_id, result["model"],
@@ -221,7 +226,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/internal/models")
     def available_models(session: Session) -> dict[str, list[str]]:
-        return {"models": [jev.MODEL_ID] if engine is not None else []}
+        return {"models": [jev.engine_model_id(engine)] if engine is not None else []}
 
     @app.post("/internal/api-keys", status_code=201)
     def create_key(payload: CreateKeyRequest, session: Session, _: WriteSession) -> dict[str, Any]:
@@ -249,10 +254,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def decision_models(key_id: ApiKeyId) -> dict[str, list[dict[str, str]]]:
         if engine is None:
             return {"models": []}
+        model_id = jev.engine_model_id(engine)
         return {"models": [{
-            "name": jev.MODEL_ID,
+            "name": model_id,
             "description": "Laya AD v3 for text decisions with 8192-token context support.",
-            "release_date": "2026-12-20",
+            "release_date": "2026-12-23" if model_id == jev.MODEL_ID else "2026-12-20",
         }]}
 
     @app.post("/v1/systemone")

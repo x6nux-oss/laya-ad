@@ -6,10 +6,7 @@ import { apiErrorMessage, useI18n, type Locale, type MessageKey } from "./i18n"
 
 type Prediction = { answers: Record<string, unknown>; model: string; usage: { input_tokens: number; output_tokens: number } }
 
-const decisionModel = "laya-ad-v3.0"
-
 const englishExample = {
-  model: decisionModel,
   state: { message: { text: "Earn money with paid orders! Contact us to sign up." } },
   questions: {
     is_ad: { type: "choice", instructions: "Is this message an advertisement or solicitation?", criteria: { ad: "Advertisement or solicitation", clean: "Normal conversation" } },
@@ -18,7 +15,6 @@ const englishExample = {
 }
 
 const chineseExample = {
-  model: decisionModel,
   state: { message: { text: "兼职刷单，日结返佣，私聊报名！" } },
   questions: {
     is_ad: { type: "choice", instructions: "当前消息是否为广告或引流？", criteria: { ad: "广告或招揽", clean: "正常交流" } },
@@ -27,7 +23,6 @@ const chineseExample = {
 }
 
 const traditionalExample = {
-  model: decisionModel,
   state: { message: { text: "兼職刷單，日結返佣，私聊報名！" } },
   questions: {
     is_ad: { type: "choice", instructions: "目前訊息是否為廣告或引流？", criteria: { ad: "廣告或招攬", clean: "正常交流" } },
@@ -35,17 +30,17 @@ const traditionalExample = {
   },
 }
 
-export function decisionExample(locale: Locale) {
-  return locale === "en" ? englishExample : locale === "zh-TW" ? traditionalExample : chineseExample
+export function decisionExample(locale: Locale, model: string) {
+  const example = locale === "en" ? englishExample : locale === "zh-TW" ? traditionalExample : chineseExample
+  return { model, ...example }
 }
 
-export function Playground({ run, availableModels }: { run: (body: string) => Promise<Prediction>; availableModels: string[] }) {
+export function Playground({ run, model }: { run: (body: string) => Promise<Prediction>; model: string }) {
   const { t, locale } = useI18n()
-  const [raw, setRaw] = useState(() => JSON.stringify(decisionExample(locale), null, 2))
+  const [raw, setRaw] = useState(() => JSON.stringify(decisionExample(locale, model), null, 2))
   const [result, setResult] = useState<Prediction | null>(null)
   const [error, setError] = useState<MessageKey | ApiError | null>(null)
   const [busy, setBusy] = useState(false)
-  const modelAvailable = availableModels.includes(decisionModel)
 
   function setJson(value: string) {
     setRaw(value)
@@ -54,17 +49,17 @@ export function Playground({ run, availableModels }: { run: (body: string) => Pr
   }
 
   function loadExample(language: Locale) {
-    setJson(JSON.stringify(decisionExample(language), null, 2))
+    setJson(JSON.stringify(decisionExample(language, model), null, 2))
   }
 
   async function submit() {
-    if (busy || !modelAvailable) return
+    if (busy) return
     setError(null)
     setResult(null)
     let request: unknown
     try { request = JSON.parse(raw) } catch { return setError("playgroundInvalidJson") }
     if (!request || typeof request !== "object" || Array.isArray(request)) return setError("playgroundInvalidObject")
-    if (!("model" in request) || request.model !== decisionModel) return setError("playgroundRequiredModel")
+    if (!("model" in request) || request.model !== model) return setError("playgroundRequiredModel")
     setBusy(true)
     try {
       setResult(await run(raw))
@@ -78,16 +73,15 @@ export function Playground({ run, availableModels }: { run: (body: string) => Pr
     <div className="playground-layout">
       <div className="playground-editor">
         <div className="playground-toolbar">
-          <code>{decisionModel}</code>
+          <code>{model}</code>
           <div className="sample-actions"><button type="button" disabled={busy} onClick={() => loadExample("en")}>{t("englishExample")}</button><button type="button" disabled={busy} onClick={() => loadExample(locale === "zh-TW" ? locale : "zh-CN")}>{t("chineseExample")}</button></div>
         </div>
         <div className="playground-raw">
-          {!modelAvailable && <p className="form-error" role="status">{t("playgroundModelUnavailable")}</p>}
           <label htmlFor="playground-request-json">{t("requestJson")}</label>
           <div className="playground-section-head"><p id="playground-model-hint">{t("playgroundDecisionLimits")} {t("playgroundQuestionTypes")}</p></div>
           <textarea id="playground-request-json" spellCheck={false} value={raw} readOnly={busy} aria-describedby="playground-model-hint" onChange={event => setJson(event.target.value)} />
         </div>
-        <div className="playground-submit">{error ? <p className="form-error" role="alert">{error instanceof ApiError ? apiErrorMessage(error.code, t) : t(error)}</p> : null}<Button type="button" onClick={submit} disabled={busy || !modelAvailable}><Send size={16} aria-hidden="true" />{busy ? t("runningInference") : t("runInference")}</Button></div>
+        <div className="playground-submit">{error ? <p className="form-error" role="alert">{error instanceof ApiError ? apiErrorMessage(error.code, t) : t(error, { model })}</p> : null}<Button type="button" onClick={submit} disabled={busy}><Send size={16} aria-hidden="true" />{busy ? t("runningInference") : t("runInference")}</Button></div>
       </div>
       <aside className="playground-output" aria-live="polite" aria-busy={busy}><div className="playground-output-head"><h2>{t("response")}</h2>{result?.model ? <span>{result.model}</span> : null}</div>
         {result ? <><div className="playground-usage"><span>{t("inputTokens")} <strong>{result.usage?.input_tokens ?? 0}</strong></span><span>{t("outputTokens")} <strong>{result.usage?.output_tokens ?? 0}</strong></span></div><div className="playground-answer-list">{Object.entries(result.answers).map(([id, answer]) => <section className="playground-answer" key={id}><h3>{id}</h3><pre>{JSON.stringify(answer, null, 2)}</pre></section>)}</div><details className="playground-full-response"><summary>{t("playgroundFullResponse")}</summary><pre>{JSON.stringify(result, null, 2)}</pre></details></> : <div className="playground-output-empty"><Send size={22} strokeWidth={1.5} aria-hidden="true" /><p>{t(busy ? "runningInference" : "noResult")}</p></div>}

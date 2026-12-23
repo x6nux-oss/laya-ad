@@ -2,6 +2,7 @@
 
 import json
 import math
+from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import chain
 from typing import Annotated, Any, Literal
@@ -9,7 +10,9 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
-MODEL_ID = "laya-ad-v3.0"
+MODEL_ID = "laya-ad-v3.2"
+V30_MODEL_ID = "laya-ad-v3.0"
+question_cache_owner = ContextVar("question_cache_owner", default=None)
 STATE_BUDGET = 8192
 QUESTION_BUDGET = 8192
 MAX_OPTIONS = 255
@@ -42,7 +45,7 @@ Question = Annotated[Noul | Choice | Score, Field(discriminator="type")]
 
 class JevRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    model: Literal[MODEL_ID]
+    model: Literal[MODEL_ID, V30_MODEL_ID]
     state: Content
     questions: Annotated[dict[str, Question], Field(min_length=1)]
 
@@ -53,6 +56,14 @@ class InvalidContent(ValueError):
 
 class TokenLimit(ValueError):
     pass
+
+
+class ModelMismatch(ValueError):
+    pass
+
+
+def engine_model_id(engine) -> str:
+    return getattr(engine, "model_id", MODEL_ID)
 
 
 def valid_utf8(text: str) -> bool:
@@ -103,6 +114,7 @@ class LayaPrompt:
     state_tokens: int
     question_tokens: int
     glyphs: tuple[str, ...] | None = None
+    evidence_scope: tuple[list[bool], list[bool]] | None = None
 
     def item(self, index):
         head = self.heads[index]
@@ -119,6 +131,7 @@ class LayaTokenizer:
     def __init__(self, tokenizer, *, glyphs=False):
         self.encode = tokenizer.encode
         self.glyphs = tokenizer if glyphs else None
+        self.evidence_scope = None
         self.cls = tokenizer.cls_token_id
         self.sep = tokenizer.sep_token_id
         self.mask = tokenizer.mask_token_id
@@ -155,7 +168,15 @@ class LayaTokenizer:
                 raise TokenLimit(f"questions and template exceed {QUESTION_BUDGET} tokens")
             heads.append({"input_ids": tokens, "markers": markers, "qtype": QTYPES[question.type]})
             counts.append(len(markers))
-        return LayaPrompt(state + [self.sep], heads, counts, len(state), question_tokens, glyphs)
+        scope = None
+        if self.evidence_scope is not None and glyphs is not None:
+            scope = self.evidence_scope(request, encoded["offset_mapping"], counts)
+        return LayaPrompt(state + [self.sep], heads, counts, len(state), question_tokens, glyphs, scope)
+
+
+def compile_request(request: JevRequest, tokenizer: LayaTokenizer) -> LayaPrompt:
+    check_request_content(request)
+    return tokenizer.compile(request)
 
 
 def _answer(question: Question, values: list[float], count: int) -> dict:
@@ -182,10 +203,12 @@ def _answer(question: Question, values: list[float], count: int) -> dict:
 
 
 def predict(request: JevRequest, engine) -> dict:
-    check_request_content(request)
-    prompt = engine.tokenizer.compile(request)
+    model_id = engine_model_id(engine)
+    if request.model != model_id:
+        raise ModelMismatch(f"This server is running {model_id}")
+    prompt = compile_request(request, engine.tokenizer)
     probabilities = prompt.score(engine)
     answers = {key: _answer(question, values, count) for (key, question), values, count in
                zip(request.questions.items(), probabilities, prompt.option_counts, strict=True)}
-    return {"model": request.model, "answers": answers,
+    return {"model": model_id, "answers": answers,
             "usage": {"input_tokens": prompt.state_tokens + prompt.question_tokens, "output_tokens": 0}}

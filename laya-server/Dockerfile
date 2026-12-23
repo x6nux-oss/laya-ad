@@ -13,7 +13,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     LAYA_DATABASE_PATH=/data/laya.sqlite3 \
     LAYA_FRONTEND_DIR=/app/frontend/dist \
     LAYA_MODEL_DIR=/data/models/ad-clf \
-    LAYA_MODEL_VERSION=v3.0 LAYA_MODEL_PRECISION=fp8 LAYA_AUTO_DOWNLOAD=1
+    LAYA_MODEL_VERSION=v3.2 LAYA_MODEL_PRECISION=fp8 LAYA_AUTO_DOWNLOAD=1
 WORKDIR /app
 RUN pip install --no-cache-dir torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir transformers==5.20.2 "safetensors>=0.6.0" laya==0.4.14 \
@@ -21,7 +21,7 @@ RUN pip install --no-cache-dir transformers==5.20.2 "safetensors>=0.6.0" laya==0
 COPY backend/server/__init__.py backend/server/config.py backend/server/database.py \
      backend/server/main.py backend/server/schemas.py backend/server/usage_writer.py \
      backend/server/jev.py backend/server/jev_laya.py backend/server/jev_shared.py \
-     backend/server/jev_release.py /app/server/
+     backend/server/jev_release.py backend/server/jev_scan.py /app/server/
 COPY --from=frontend-build /app/frontend/dist/ /app/frontend/dist/
 RUN mkdir -p /data
 EXPOSE 8080

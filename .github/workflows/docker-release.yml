@@ -40,7 +40,7 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Check Compose, API and web UI
         run: |
-          docker compose -f laya-server/compose.yaml config --format json | jq -e '.services.app.environment.LAYA_MODEL_PRECISION == "fp8"'
+          docker compose -f laya-server/compose.yaml config --format json | jq -e '.services.app.environment | .LAYA_MODEL_VERSION == "v3.2" and .LAYA_MODEL_PRECISION == "fp8"'
           export LAYA_ADMIN_PASSWORD="$(openssl rand -hex 24)"
           docker run -d --name laya-smoke -p 127.0.0.1::8080 --tmpfs /data \
             -e LAYA_ADMIN_USERNAME=smoke -e LAYA_ADMIN_PASSWORD \
@@ -48,21 +48,22 @@ jobs:
           trap 'docker logs laya-smoke; docker rm -f laya-smoke' EXIT
           url="http://$(docker port laya-smoke 8080/tcp)"
           curl -fsS --retry 30 --retry-delay 2 --retry-all-errors "$url/health/live" | jq -e '.status == "ok"'
+          docker exec laya-smoke printenv LAYA_MODEL_VERSION | grep -Fx v3.2
           docker exec laya-smoke printenv LAYA_MODEL_PRECISION | grep -Fx fp8
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/health/ready")" = 503
           curl -fsS "$url/" | grep -F '<div id="root">'
-      - name: Smoke test v3.0 INT8 download and Jev inference
+      - name: Smoke test v3.2 default FP8 download and Jev inference
         run: |
           set -euo pipefail
           LAYA_ADMIN_PASSWORD="$(openssl rand -hex 24)"
           export LAYA_ADMIN_PASSWORD
-          docker run -d --name laya-int8 -p 127.0.0.1::8080 \
-            -e LAYA_ADMIN_USERNAME=smoke -e LAYA_ADMIN_PASSWORD \
-            -e LAYA_MODEL_PRECISION=int8 laya-release:smoke
-          trap 'docker rm -fv laya-int8' EXIT
-          url="http://$(docker port laya-int8 8080/tcp)"
+          docker run -d --name laya-fp8 -p 127.0.0.1::8080 \
+            -e LAYA_ADMIN_USERNAME=smoke -e LAYA_ADMIN_PASSWORD laya-release:smoke
+          trap 'docker rm -fv laya-fp8' EXIT
+          url="http://$(docker port laya-fp8 8080/tcp)"
           curl -fsS --retry 100 --retry-delay 3 --retry-all-errors --retry-max-time 300 \
             --max-time 5 "$url/health/ready" | jq -e '.status == "ready"'
+          docker exec laya-fp8 test -s /data/models/ad-clf/v3.2/fp8/model.safetensors
           python3 -I - "$url" <<'PY'
           import json
           import math
@@ -91,7 +92,7 @@ jobs:
           key = request("/internal/api-keys", {"name": "smoke"}, {"X-CSRF-Token": csrf}, expected=201)["key"]
           cookies.clear()
           bearer = {"Authorization": "Bearer " + key}
-          model = "laya-ad-v3.0"
+          model = "laya-ad-v3.2"
           models = request("/v1/models", headers=bearer)["models"]
           assert [item["name"] for item in models] == [model]
           payload = {
@@ -110,7 +111,7 @@ jobs:
           assert probabilities.keys() == {"ad", "clean"}
           assert all(0 <= value <= 1 for value in probabilities.values())
           assert math.isclose(sum(probabilities.values()), 1.0, abs_tol=1e-6)
-          for unsupported in ("auto", "laya-v2.3-fp8"):
+          for unsupported in ("auto", "laya-v2.3-fp8", "laya-ad-v3.0", "laya-ad-v3.1"):
               request("/v1/systemone", {**payload, "model": unsupported}, bearer, expected=422)
           PY
       - name: Sign in to GitHub Container Registry

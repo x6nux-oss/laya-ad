@@ -48,7 +48,7 @@ async function copyText(value: string): Promise<boolean> {
   }
 }
 
-function PlaygroundPage({ csrf }: { csrf: string }) {
+function DecisionPage({ csrf, docs }: { csrf: string; docs: boolean }) {
   const { t } = useI18n()
   const [models, setModels] = useState<string[] | null>(null)
   const [error, setError] = useState<unknown>(null)
@@ -61,7 +61,10 @@ function PlaygroundPage({ csrf }: { csrf: string }) {
   }, [])
   if (error) return <p className="form-error" role="alert">{displayError(error, t)}</p>
   if (!models) return <p role="status">{t("loading")}</p>
-  return <Playground availableModels={models} run={body => api("/internal/playground", { method: "POST", body }, csrf)} />
+  const model = ["laya-ad-v3.2", "laya-ad-v3.0"].find(id => models.includes(id))
+  if (!model) return <p className="form-error" role="status">{t("playgroundModelUnavailable")}</p>
+  if (docs) return <Docs model={model} />
+  return <Playground model={model} run={body => api("/internal/playground", { method: "POST", body }, csrf)} />
 }
 
 function useSession() {
@@ -152,7 +155,7 @@ function App() {
     </aside>
     <div className="main">
       <header className="topbar"><button className="menu-button" aria-label={t("openNavigation")} onClick={() => setMobileNav(true)}><Menu size={20} /></button><span>{title}</span><div className="topbar-controls"><span className="topbar-note">LAYA SERVER</span><LanguagePicker /></div></header>
-      <main className="content">{page === "home" ? <Home setPage={setPage} /> : page === "keys" ? <Keys csrf={session.csrf_token} /> : page === "usage" ? <UsagePage /> : page === "docs" ? <Docs /> : <PlaygroundPage csrf={session.csrf_token} />}</main>
+      <main className="content">{page === "home" ? <Home setPage={setPage} /> : page === "keys" ? <Keys csrf={session.csrf_token} /> : page === "usage" ? <UsagePage /> : <DecisionPage key={page} docs={page === "docs"} csrf={session.csrf_token} />}</main>
     </div>
     {mobileNav ? <button className="nav-backdrop" aria-label={t("closeNavigation")} onClick={() => setMobileNav(false)} /> : null}
   </div>
@@ -257,9 +260,9 @@ function UsagePage() {
   </>
 }
 
-function Docs() {
+function Docs({ model }: { model: string }) {
   const { t, locale } = useI18n()
-  const example = decisionExample(locale)
+  const example = decisionExample(locale, model)
   return <>
     <PageTitle title={t("documentation")} description={t("docsDescription")} />
     <div className="docs">

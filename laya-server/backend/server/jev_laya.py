@@ -28,11 +28,13 @@ def adapter_settings(last_layers):
             "max_state_tokens": STATE_BUDGET, "max_length": STATE_BUDGET + QUESTION_BUDGET}
 
 
-def load_tokenizer(directory):
+def load_tokenizer(directory, *, cache=False, glyphs=True):
     from transformers import AutoTokenizer
 
+    if cache:
+        raise ValueError("Serving tokenizer cannot cache request content")
     tokenizer = AutoTokenizer.from_pretrained(directory / "tokenizer", local_files_only=True, trust_remote_code=False)
-    return LayaTokenizer(tokenizer, glyphs=True)
+    return LayaTokenizer(tokenizer, glyphs=glyphs)
 
 
 def attach_glyphs(model, table, *, phonetics=False):
@@ -61,17 +63,21 @@ def attention_backend(device):
 
 class LayaRuntime:
     def __init__(self, model, base_dir, device):
+        from .jev_shared import SharedLaya
+
         self._device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self._model = model.requires_grad_(False).eval().to(self._device)
         self._lock = threading.Lock()
         self.tokenizer = load_tokenizer(base_dir)
+        self._cpu_shared = SharedLaya(self._model, self.tokenizer, serving=True) if self._device.type == "cpu" else None
 
     @torch.inference_mode()
     def score(self, prompt):
         from .jev_shared import SharedLaya
 
-        items = [dict(prompt.item(index), state_tokens=prompt.state_tokens) for index in range(len(prompt.heads))]
         with self._lock, attention_backend(self._device):
-            logits, _ = SharedLaya(self._model, self.tokenizer).score(items)
+            items = [dict(prompt.item(index), state_tokens=prompt.state_tokens) for index in range(len(prompt.heads))]
+            shared = self._cpu_shared or SharedLaya(self._model, self.tokenizer)
+            logits, _ = shared.score(items)
             rows = logits.float().softmax(-1).cpu().tolist()
         return [row[:count] for row, count in zip(rows, prompt.option_counts, strict=True)]
