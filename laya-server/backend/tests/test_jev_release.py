@@ -22,7 +22,7 @@ def offline(monkeypatch):
 
 
 @pytest.mark.parametrize("name,value", [
-    ("LAYA_MODEL_VERSION", "v2.3"), ("LAYA_MODEL_VERSION", "v3.1"),
+    ("LAYA_MODEL_VERSION", "v2.3"), ("LAYA_MODEL_VERSION", "v3.1"), ("LAYA_MODEL_VERSION", "v3.3-local"),
     ("LAYA_MODEL_PRECISION", "auto"), ("LAYA_PRELOAD", "fp8,int4"),
     ("LAYA_JEV_BASE_DIR", "base"), ("LAYA_JEV_ADAPTER_DIR", "adapter"),
 ])
@@ -41,14 +41,30 @@ def test_rejects_unsafe_download_endpoint(tmp_path, monkeypatch, endpoint):
         jev_release.prepare_release(tmp_path, "cpu")
 
 
-@pytest.mark.parametrize("precision", [None, "fp32", "fp16", "bf16", "fp8", "int8", "int4"])
-@pytest.mark.parametrize("version,revision", [("v3.2", "v3.2"), ("v3.0", "v3.0-variants")])
+@pytest.mark.parametrize("version", ["v3.3", "v3.2", "v3.0"])
+@pytest.mark.parametrize("precision", ["fp8", "int8", "int4"])
+def test_removed_precision_rejected_before_download_or_cache(tmp_path, monkeypatch, version, precision):
+    monkeypatch.setenv("LAYA_AUTO_DOWNLOAD", "1")
+    monkeypatch.setenv("LAYA_MODEL_VERSION", version)
+    monkeypatch.setenv("LAYA_MODEL_PRECISION", precision)
+    directory = tmp_path / version / precision
+    directory.mkdir(parents=True)
+    (directory / "model.safetensors").touch()
+    with pytest.raises(RuntimeError, match="LAYA_MODEL_PRECISION"):
+        jev_release.prepare_release(tmp_path, "cpu")
+    with pytest.raises(ValueError, match="Unsupported Jev precision"):
+        jev_release.load_release(directory, "cpu", version)
+    jev_release.hf_hub_download.assert_not_called()
+
+
+@pytest.mark.parametrize("precision", [None, "fp32", "fp16", "bf16"])
+@pytest.mark.parametrize("version,revision", [("v3.3", "v3.3"), ("v3.2", "v3.2"), ("v3.0", "v3.0-variants")])
 def test_downloads_only_selected_precision_and_reuses_cache(tmp_path, monkeypatch, precision, version, revision):
     monkeypatch.setenv("LAYA_AUTO_DOWNLOAD", "1")
-    if version == "v3.0":
+    if version != "v3.3":
         monkeypatch.setenv("LAYA_MODEL_VERSION", version)
     if precision is None:
-        precision = "fp8"
+        precision = "fp32"
     else:
         monkeypatch.setenv("LAYA_MODEL_PRECISION", precision)
     root = tmp_path / version
@@ -81,7 +97,7 @@ def test_downloads_only_selected_precision_and_reuses_cache(tmp_path, monkeypatc
     assert all(len(bytes.fromhex(digest)) == 32 for digest in hashes.values())
 
 
-@pytest.mark.parametrize("version", ["v3.2", "v3.0"])
+@pytest.mark.parametrize("version", ["v3.3", "v3.2", "v3.0"])
 def test_corrupt_weight_rejected_before_model_creation(tmp_path, monkeypatch, version):
     monkeypatch.setenv("LAYA_MODEL_VERSION", version)
     monkeypatch.setenv("LAYA_MODEL_PRECISION", "fp32")
@@ -112,19 +128,16 @@ def test_scan_boundaries_must_remain_int32():
         jev_release.unpack_weight({"boundaries": markers.float()}, "boundaries", markers.shape)
 
 
-def test_int4_high_nibble_first_per_group_scale_and_padding():
-    packed = torch.full((64,), 0x88, dtype=torch.uint8)
-    packed[0], packed[32] = 0x1F, 0xA9
-    raw = {"weight": packed, "weight.__scale__": torch.tensor([0.5, 2], dtype=torch.float16)}
-    expected = torch.tensor([-3.5, 3.5] + [0] * 62 + [4]).view(5, 13)
-    torch.testing.assert_close(jev_release.unpack_weight(raw, "weight", expected.shape), expected)
+@pytest.mark.parametrize("dtype", [torch.float8_e4m3fn, torch.float8_e5m2, torch.int8, torch.uint8])
+def test_low_precision_tensor_cannot_be_relabelled(dtype):
+    raw = {"weight": torch.zeros(2, 3, dtype=dtype)}
+    with pytest.raises(ValueError, match="precision"):
+        jev_release.unpack_weight(raw, "weight", raw["weight"].shape)
 
 
-def test_int8_per_row_scale():
-    raw = {"weight": torch.tensor([[127, 0, -127], [-1, 1, 2]], dtype=torch.int8),
-           "weight.__scale__": torch.tensor([0.5, 2], dtype=torch.float16)}
-    expected = torch.tensor([[63.5, 0, -63.5], [-2, 2, 4]])
-    torch.testing.assert_close(jev_release.unpack_weight(raw, "weight", expected.shape), expected)
+def test_weight_shape_must_match():
+    with pytest.raises(ValueError, match="shape"):
+        jev_release.unpack_weight({"weight": torch.zeros(2, 3)}, "weight", (3, 2))
 
 
 @pytest.mark.parametrize("device,affinity,files,env,expected", [
@@ -191,7 +204,7 @@ def authorize(client):
     client.headers["Authorization"] = "Bearer " + created.json()["key"]
 
 
-REQUEST = {"model": "laya-ad-v3.2", "state": {"text": "<note>hello</note>"}, "questions": {
+REQUEST = {"model": "laya-ad-v3.3", "state": {"text": "<note>hello</note>"}, "questions": {
     "is_ad": {"type": "choice", "instructions": "Check for ads", "criteria": {"ad": "Promotion", "clean": "Chat"}},
     "severity": {"type": "score", "criteria": ["Safe", "Review", "Block"]},
     "flag": {"type": "noul"},
@@ -213,7 +226,8 @@ def test_offline_legacy_files_do_not_make_release_ready(settings):
 
 
 @pytest.mark.parametrize("model,other,date", [
-    ("laya-ad-v3.2", "laya-ad-v3.0", "2026-12-23"),
+    ("laya-ad-v3.3", "laya-ad-v3.2", "2026-12-24"),
+    ("laya-ad-v3.2", "laya-ad-v3.3", "2026-12-23"),
     ("laya-ad-v3.0", "laya-ad-v3.2", "2026-12-20"),
 ])
 def test_authenticated_jev_only_api(settings, monkeypatch, model, other, date):
@@ -234,7 +248,7 @@ def test_authenticated_jev_only_api(settings, monkeypatch, model, other, date):
         listed, = client.get("/v1/models").json()["models"]
         assert listed["name"] == model and listed["release_date"] == date
         for payload in (dict(request, model="auto"), dict(request, model="laya-v2.3-fp32"),
-                        dict(request, model="laya-ad-v3.1"),
+                        dict(request, model="laya-ad-v3.1"), dict(request, model="laya-ad-v3.3-local"),
                         {key: value for key, value in request.items() if key != "model"}, dict(request, max_len=384)):
             assert client.post("/v1/systemone", json=payload).status_code == 422
         rejected = client.post("/v1/systemone", json=dict(request, model=other))

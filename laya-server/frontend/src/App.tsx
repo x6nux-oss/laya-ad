@@ -61,7 +61,7 @@ function DecisionPage({ csrf, docs }: { csrf: string; docs: boolean }) {
   }, [])
   if (error) return <p className="form-error" role="alert">{displayError(error, t)}</p>
   if (!models) return <p role="status">{t("loading")}</p>
-  const model = ["laya-ad-v3.2", "laya-ad-v3.0"].find(id => models.includes(id))
+  const model = ["laya-ad-v3.3", "laya-ad-v3.2", "laya-ad-v3.0"].find(id => models.includes(id))
   if (!model) return <p className="form-error" role="status">{t("playgroundModelUnavailable")}</p>
   if (docs) return <Docs model={model} />
   return <Playground model={model} run={body => api("/internal/playground", { method: "POST", body }, csrf)} />

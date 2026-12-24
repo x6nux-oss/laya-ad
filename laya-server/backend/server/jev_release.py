@@ -10,44 +10,45 @@ import torch
 from huggingface_hub import hf_hub_download
 from safetensors.torch import load_file
 
-from .jev import MODEL_ID, V30_MODEL_ID
+from .jev import MODEL_ID, V30_MODEL_ID, V32_MODEL_ID
 from .jev_laya import BASE_FILES, GLYPH_DIM, PHONETIC_DIM, LayaRuntime, attach_glyphs
-from .jev_scan import EVIDENCE, ScanRuntime
 from .jev_shared import validate_adapter
 
 VERSION = MODEL_ID.removeprefix("laya-ad-")
+V32_VERSION = V32_MODEL_ID.removeprefix("laya-ad-")
 V30_VERSION = V30_MODEL_ID.removeprefix("laya-ad-")
 REVISION = VERSION
-REVISIONS = {VERSION: REVISION, V30_VERSION: "v3.0-variants"}
+REVISIONS = {VERSION: REVISION, V32_VERSION: V32_VERSION, V30_VERSION: "v3.0-variants"}
 WEIGHTS = {
+    "fp32": "caffdaa535c4cfdf8b9c7ab3f012720953bafc16cbae36c1054ff6ed8e866871",
+    "fp16": "4e133a15635e8d1a7c1d6df2007e0ef90d06bde0a44116e8858a4b94623f8288",
+    "bf16": "47c17b3af940c3f23b63e58331d6934af80c4a4905cfddfee7901c18bbdc82ac",
+}
+V32_WEIGHTS = {
     "fp32": "f47114d8aa1830c06e20efc51ba6228daacc4a8d51443162138a0a3f80de2693",
     "fp16": "94e45177d862505e32fad2c5d0730fa9b302595a545da997e1f17c97abc7ccbf",
     "bf16": "f9145fb703a7b5e2c8d0f3a8d9d879de7a49cf047df492d285151143685c2868",
-    "fp8": "05f86c6ca3ae4e903fa1f36dad37d2630934143d4a259aa7157efcf5f76a5071",
-    "int8": "2d955c1dc5e828677192616137ebb3e27919ba62618b5d810572b25162d005bd",
-    "int4": "a9a3bd54340dcf9303205969781ec536f319fd6e089ccd2c1bf02bb36a7408b4",
 }
 V30_WEIGHTS = {
     "fp32": "b6ab91ed0e5595797e1a741f02a628ea2d3bb165bb0f2ed45ed7b89300f27c5f",
     "fp16": "dab52f4db3263cedf5600d9b49158b3cef7a0409a45b2f5ab53de0a3e8fcb007",
     "bf16": "b46e5a1924b6dbde8b405daba7256b4f8704a9429f2a0f3195e6bf1ba1570286",
-    "fp8": "e795f72e65f3edf1a9f633730bc8498c52f3815540caabdf548f3034fb668925",
-    "int8": "c643e7f6a0d621c1c14201de464018ba8ca98283a04aa93762d1040897e87c47",
-    "int4": "610c03dee0425eb2d2c7b61844311c48ec06da1f193f0cae6996f4d3ac74eb5c",
 }
 
 
 def release_files(precision, version=VERSION):
-    if version == VERSION:
+    if precision not in WEIGHTS:
+        raise ValueError("Unsupported Jev precision: expected fp32, fp16 or bf16")
+    if version in (VERSION, V32_VERSION):
         files = {name: digest for name, digest in BASE_FILES.items() if name.startswith("tokenizer/")}
-        files["model.safetensors"] = WEIGHTS[precision]
+        files["model.safetensors"] = (WEIGHTS if version == VERSION else V32_WEIGHTS)[precision]
         files["jev_config.json"] = "bf3703f81ba5984fb23bbbbdd307fd79fd35fe24a14277dfe4ffa334be3c8a43"
     elif version == V30_VERSION:
         files = {**BASE_FILES, "model.safetensors": V30_WEIGHTS[precision],
                  "jev_config.json": "9c855f20f0d3a6e706c3091130562036a00f8ba6ec8ea32cc1a47c6790d0a663"}
     else:
-        raise RuntimeError("Invalid LAYA_MODEL_VERSION")
-    for name, value in (("VERSION", version), ("MODEL_ID", f"laya-ad-{version}"), ("PRECISION", precision)):
+        raise ValueError("Unsupported Laya release")
+    for name, value in (("VERSION", version), ("MODEL_ID", "laya-ad-" + version), ("PRECISION", precision)):
         files[f"{name}.txt"] = hashlib.sha256((value + "\n").encode()).hexdigest()
     return files
 
@@ -55,10 +56,10 @@ def release_files(precision, version=VERSION):
 def prepare_release(root: Path, device):
     version = os.getenv("LAYA_MODEL_VERSION", VERSION)
     if version not in REVISIONS:
-        raise RuntimeError("Invalid LAYA_MODEL_VERSION")
-    precision = os.getenv("LAYA_MODEL_PRECISION", "fp8")
+        raise RuntimeError(f"LAYA_MODEL_VERSION must be {VERSION}, {V32_VERSION} or {V30_VERSION}")
+    precision = os.getenv("LAYA_MODEL_PRECISION", "fp32")
     if precision not in WEIGHTS:
-        raise RuntimeError("Invalid LAYA_MODEL_PRECISION")
+        raise RuntimeError("LAYA_MODEL_PRECISION must be fp32, fp16 or bf16; update your .env")
     if any(os.getenv(name) for name in ("LAYA_PRELOAD", "LAYA_JEV_BASE_DIR", "LAYA_JEV_ADAPTER_DIR")):
         raise RuntimeError("Remove legacy preload and split model settings; use LAYA_MODEL_PRECISION")
     directory = root / version / precision
@@ -80,18 +81,11 @@ def prepare_release(root: Path, device):
 def unpack_weight(raw, name, shape):
     value = raw[name]
     if name == "boundaries":
-        if value.dtype != torch.int32:
-            raise ValueError("Expected int32 Scan boundaries")
+        if value.dtype != torch.int32 or value.shape != shape:
+            raise ValueError("Expected int32 Scan boundaries with matching shape")
         return value
-    if value.dtype == torch.int8:
-        return value.float().mul_(raw[name + ".__scale__"].float()[:, None])
-    if value.dtype == torch.uint8:
-        packed = value.view(-1, 32)
-        decoded = torch.empty((len(packed), 64), dtype=torch.float32)
-        decoded[:, 0::2] = packed >> 4
-        decoded[:, 1::2] = packed & 15
-        decoded.sub_(8).mul_(raw[name + ".__scale__"].float()[:, None])
-        return decoded.flatten()[:shape.numel()].view(shape)
+    if value.dtype not in (torch.float32, torch.float16, torch.bfloat16) or value.shape != shape:
+        raise ValueError(f"Invalid Jev weight precision or shape: {name}")
     return value.float()
 
 
@@ -139,11 +133,13 @@ def load_release(directory: Path, device: str | None, version=VERSION):
                 raise ValueError(f"Mismatched {version} {directory.name} file: {name}")
     settings = json.loads((directory / "jev_config.json").read_text(encoding="utf-8"))
     _configure_cpu_threads(device)
-    if version == VERSION:
+    if version in (VERSION, V32_VERSION):
+        from .jev_scan import EVIDENCE, ScanRuntime
+
         if settings.get("architecture") != EVIDENCE or settings.get("layout") != EVIDENCE:
             raise ValueError("Invalid Scan configuration")
-        return ScanRuntime(directory / "model.safetensors", directory, device=device, unpack=unpack_weight)
-
+        return ScanRuntime(directory / "model.safetensors", directory, device=device, unpack=unpack_weight,
+                           release_id=MODEL_ID if version == VERSION else V32_MODEL_ID)
     from laya.common import build_model
 
     validate_adapter(settings)

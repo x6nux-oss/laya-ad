@@ -10,7 +10,8 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
-MODEL_ID = "laya-ad-v3.2"
+MODEL_ID = "laya-ad-v3.3"
+V32_MODEL_ID = "laya-ad-v3.2"
 V30_MODEL_ID = "laya-ad-v3.0"
 question_cache_owner = ContextVar("question_cache_owner", default=None)
 STATE_BUDGET = 8192
@@ -45,7 +46,7 @@ Question = Annotated[Noul | Choice | Score, Field(discriminator="type")]
 
 class JevRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    model: Literal[MODEL_ID, V30_MODEL_ID]
+    model: Literal[MODEL_ID, V32_MODEL_ID, V30_MODEL_ID]
     state: Content
     questions: Annotated[dict[str, Question], Field(min_length=1)]
 
@@ -115,6 +116,7 @@ class LayaPrompt:
     question_tokens: int
     glyphs: tuple[str, ...] | None = None
     evidence_scope: tuple[list[bool], list[bool]] | None = None
+    roles: list[int] | None = None
 
     def item(self, index):
         head = self.heads[index]
@@ -132,6 +134,7 @@ class LayaTokenizer:
         self.encode = tokenizer.encode
         self.glyphs = tokenizer if glyphs else None
         self.evidence_scope = None
+        self.role_mapper = None
         self.cls = tokenizer.cls_token_id
         self.sep = tokenizer.sep_token_id
         self.mask = tokenizer.mask_token_id
@@ -141,16 +144,18 @@ class LayaTokenizer:
         from laya.common import QTYPES, render_options
 
         text = _text(request.state)
+        offsets = None
         if self.glyphs is None:
             state = self.encode(text, add_special_tokens=False)
         else:
             encoded = self.glyphs(text, add_special_tokens=False, return_offsets_mapping=True)
             state = encoded["input_ids"]
+            offsets = encoded["offset_mapping"]
         if len(state) > STATE_BUDGET:
             raise TokenLimit(f"state exceeds {STATE_BUDGET} tokens")
         glyphs = None
-        if self.glyphs is not None:
-            glyphs = tuple(text[start:stop].strip() for start, stop in encoded["offset_mapping"])
+        if offsets is not None:
+            glyphs = tuple(text[start:stop].strip() for start, stop in offsets)
         heads, counts = [], []
         question_tokens = 0
         for question in request.questions.values():
@@ -168,10 +173,14 @@ class LayaTokenizer:
                 raise TokenLimit(f"questions and template exceed {QUESTION_BUDGET} tokens")
             heads.append({"input_ids": tokens, "markers": markers, "qtype": QTYPES[question.type]})
             counts.append(len(markers))
+        roles = None
+        if self.role_mapper is not None and offsets is not None:
+            roles = self.role_mapper(request.state, text, offsets)
         scope = None
-        if self.evidence_scope is not None and glyphs is not None:
-            scope = self.evidence_scope(request, encoded["offset_mapping"], counts)
-        return LayaPrompt(state + [self.sep], heads, counts, len(state), question_tokens, glyphs, scope)
+        if self.evidence_scope is not None and offsets is not None:
+            scope = (self.evidence_scope(request, offsets, counts) if roles is None else
+                     self.evidence_scope(request, offsets, counts, roles=roles))
+        return LayaPrompt(state + [self.sep], heads, counts, len(state), question_tokens, glyphs, scope, roles)
 
 
 def compile_request(request: JevRequest, tokenizer: LayaTokenizer) -> LayaPrompt:

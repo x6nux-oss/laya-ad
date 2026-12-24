@@ -24,6 +24,7 @@ from .usage_writer import UsageEvent, UsageWriter
 logger = logging.getLogger(__name__)
 SESSION_COOKIE = "laya_session"
 CSRF_COOKIE = "laya_csrf"
+RELEASE_DATES = {jev.MODEL_ID: "2026-12-24", jev.V32_MODEL_ID: "2026-12-23", jev.V30_MODEL_ID: "2026-12-20"}
 
 
 def digest(value: str) -> str:
@@ -61,7 +62,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(RequestValidationError)
     def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         is_jev = (request.url.path in ("/v1/systemone", "/internal/playground") and isinstance(exc.body, dict)
-                  and exc.body.get("model") in (jev.MODEL_ID, jev.V30_MODEL_ID))
+                  and exc.body.get("model") in tuple(RELEASE_DATES))
         public_jev = is_jev and request.url.path == "/v1/systemone"
         fields = []
         for item in exc.errors():
@@ -258,7 +259,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"models": [{
             "name": model_id,
             "description": "Laya AD v3 for text decisions with 8192-token context support.",
-            "release_date": "2026-12-23" if model_id == jev.MODEL_ID else "2026-12-20",
+            "release_date": RELEASE_DATES[model_id],
         }]}
 
     @app.post("/v1/systemone")

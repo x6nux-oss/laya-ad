@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-TAG="${1:-${TAG:-v3.2}}"
+TAG="${1:-${TAG:-v3.3}}"
 IMAGE="${IMAGE:-ghcr.io/x6nux-oss/laya-ad}"
 PLATFORM="${PLATFORM:-linux/amd64}"
 PUSH_LATEST="${PUSH_LATEST:-1}"

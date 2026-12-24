@@ -1,4 +1,4 @@
-"""Full-state Jev encoder for Scan checkpoints and the v3.2 release."""
+"""Full-state Jev encoder for Scan checkpoints and releases."""
 
 import hashlib
 import json
@@ -11,7 +11,7 @@ from safetensors import safe_open
 from torch import nn
 from torch.nn import functional as functional
 
-from .jev import MODEL_ID, _text, compile_request
+from .jev import MODEL_ID, V32_MODEL_ID, _text, compile_request
 from .jev_laya import BASE_FILES, load_tokenizer
 
 
@@ -24,6 +24,8 @@ RELEASE_METADATA = {
     "recall": "recall-v1", "history": "speaker-v1",
     "message_question": "d10c1fcdc0394187895cc82e9bf0eba8c8b5d1971947d2617bc29a10b06e1311",
 }
+ROLE_METADATA = {**RELEASE_METADATA, 'roles': 'scope-v1'}
+TECH_METADATA = {**ROLE_METADATA, 'contacts': 'sticker-links-v2'}
 SHORT_LIMIT = 384
 WIDE_WORD = 256
 WIDE_SHAPE = 128
@@ -37,7 +39,7 @@ def question_digest(question):
     return hashlib.sha256(json.dumps(question.model_dump(), sort_keys=True).encode()).hexdigest()
 
 
-def speaker_scope(request, offsets, counts, *, signature):
+def speaker_scope(request, offsets, counts, *, signature, roles=None):
     state = request.state
     if len(offsets) <= 1024 or not isinstance(state, dict) or state.get('review_history'):
         return None
@@ -52,9 +54,16 @@ def speaker_scope(request, offsets, counts, *, signature):
             return None
         return int(text) or None
 
-    author = identity(sender.get('user_id'))
-    if author is None:
-        return None
+    if roles is not None:
+        from .jev_roles import AD_REFERENCE, OTHER, _history_role, _identity
+
+        author = _identity(sender)
+        if not any(author):
+            return None
+    else:
+        author = identity(sender.get('user_id'))
+        if author is None:
+            return None
     options = []
     for question, count in zip(request.questions.values(), counts, strict=True):
         match = question.type == 'choice' and count == 2 and question_digest(question) == signature
@@ -66,12 +75,17 @@ def speaker_scope(request, offsets, counts, *, signature):
     cursor = len(_text(prefix)) - 1 + bool(prefix) + len('"recent_context":[')
     other = bytearray(cursor)
     for entry in entries:
-        user = identity(entry.get('user')) if isinstance(entry, dict) else None
+        if roles is not None:
+            different = _history_role(author, entry) == OTHER
+        else:
+            user = identity(entry.get('user')) if isinstance(entry, dict) else None
+            different = user is not None and user != author
         size = len(_text([entry])) - 2
-        other.extend(bytes([user is not None and user != author]) * size)
+        other.extend(bytes([different]) * size)
         other.append(0)
     direct = [not any(other[start:stop]) for start, stop in offsets]
-    if sum(direct) * 2 >= len(offsets):
+    references = sum(role >= AD_REFERENCE for role in roles) if roles is not None else 0
+    if len(offsets) - references <= 1024 or (sum(direct) - references) * 2 >= len(offsets) - references:
         return None
     return [*direct, True], options
 
@@ -310,6 +324,7 @@ class LayaScan(nn.Module):
         self.pool = nn.Sequential(nn.Linear(width * 2, width), nn.LayerNorm(width))
         self.output = nn.Sequential(nn.Linear(width * 4, width), nn.GELU(), nn.Dropout(0.1), nn.Linear(width, 1))
         self.evidence = None
+        self.roles = None
 
     def enable_evidence(self):
         if self.exchange is None or self.evidence is not None:
@@ -407,9 +422,7 @@ class LayaScan(nn.Module):
 
 
 class ScanRuntime:
-    model_id = MODEL_ID
-
-    def __init__(self, weights: Path, base: Path, *, device="cpu", unpack=None):
+    def __init__(self, weights: Path, base: Path, *, device="cpu", unpack, release_id):
         self._device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self._lock = threading.Lock()
         for name, expected in BASE_FILES.items():
@@ -420,10 +433,10 @@ class ScanRuntime:
         with safe_open(weights, framework="pt", device="cpu") as source:
             metadata = source.metadata() or {}
             self.architecture = metadata.get("architecture")
-            if unpack and metadata != RELEASE_METADATA:
-                raise ValueError("Unexpected packaged Scan architecture or features")
-            if self.architecture not in (EVIDENCE, WIDE, EXTENDED, ARCHITECTURE, 'laya-scan-2'):
-                raise ValueError("Unexpected scan architecture")
+            expected = {MODEL_ID: TECH_METADATA, V32_MODEL_ID: RELEASE_METADATA}.get(release_id)
+            if metadata != expected:
+                raise ValueError("Scan release ID and features do not match")
+            self.model_id = release_id
             tensors = {name: source.get_tensor(name) for name in source.keys()}
         wide = self.architecture in (WIDE, EVIDENCE)
         word, shape = (WIDE_WORD, WIDE_SHAPE) if wide else (WORD, SHAPE)
@@ -431,7 +444,7 @@ class ScanRuntime:
             raw = tensors
             tensors = {"words": unpack(raw, "words", torch.Size((256000, word))),
                        "shapes": unpack(raw, "shapes", torch.Size((65536, shape))),
-                       "boundaries": raw["boundaries"]}
+                       "boundaries": unpack(raw, "boundaries", torch.Size((256000,)))}
         marker_type = torch.bool if self.architecture == 'laya-scan-2' else torch.int32
         if (tensors["words"].shape != (256000, word) or tensors["shapes"].shape != (65536, shape)
                 or tensors["boundaries"].shape != (256000,) or tensors["boundaries"].dtype != marker_type
@@ -457,6 +470,11 @@ class ScanRuntime:
                 self.model.evidence.enable_recall()
             if 'history' in metadata:
                 self.model.evidence.enable_speaker()
+            if 'roles' in metadata:
+                from .jev_role_head import RoleHead
+
+                self.model.roles = RoleHead(contacts='contacts' in metadata,
+                                            technical=metadata.get('contacts') == TECH_METADATA['contacts'])
         if unpack:
             tensors.update({name: unpack(raw, name, value.shape)
                             for name, value in self.model.state_dict().items() if name not in tensors})
@@ -465,6 +483,10 @@ class ScanRuntime:
         self.model.load_state_dict(tensors, strict=True, assign=True)
         self.model.requires_grad_(False).eval().to(self._device)
         self.tokenizer = load_tokenizer(base, cache=False, glyphs=True)
+        if self.model.roles is not None:
+            from .jev_roles import token_roles
+
+            self.tokenizer.role_mapper = partial(token_roles, contacts=self.model.roles.contact is not None)
         if 'history' in metadata:
             self.tokenizer.evidence_scope = partial(speaker_scope, signature=metadata['message_question'])
             if self._device.type == 'cpu':
@@ -488,6 +510,20 @@ class ScanRuntime:
             if prompt.evidence_scope is not None and self.tokenizer.evidence_scope is not None:
                 direct, options = prompt.evidence_scope
                 scope = torch.tensor([direct], device=self._device), torch.tensor(options, device=self._device)
-            logits = self.model(ids, glyphs.unsqueeze(0), queries, routes=packed[5] if len(packed) > 5 else None,
-                                scope=scope)[0]
+            correction = original = None
+            routes = packed[5] if len(packed) > 5 else None
+            if self.model.roles is not None:
+                groups = self.model.roles.match(queries, prompt.heads, prompt.option_counts)
+                full = ids, glyphs, scope
+                ids, glyphs, scope, correction = self.model.roles.route(
+                    ids, glyphs, self.model.words, prompt, groups, scope)
+                if ids is not full[0] and len(groups) != len(prompt.heads):
+                    original = self.model(full[0], full[1].unsqueeze(0), queries, routes=routes, scope=full[2])[0]
+            logits = self.model(ids, glyphs.unsqueeze(0), queries, routes=routes, scope=scope)[0]
+            if correction is not None:
+                logits = self.model.roles.adjust(logits, *correction)
+            if original is not None:
+                selected = [index for _, positions in groups for index in positions]
+                original[selected] = logits[selected]
+                logits = original
             return [row.softmax(-1).tolist() for row in logits.split(prompt.option_counts)]

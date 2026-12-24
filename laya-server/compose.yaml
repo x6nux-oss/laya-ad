@@ -1,6 +1,6 @@
 services:
   app:
-    image: ghcr.io/x6nux-oss/laya-ad:${LAYA_IMAGE_TAG:-v3.2}
+    image: ghcr.io/x6nux-oss/laya-ad:${LAYA_IMAGE_TAG:-v3.3}
     platform: linux/amd64
     environment:
       - LAYA_ADMIN_USERNAME
@@ -9,8 +9,8 @@ services:
       # 模型从 HF 下载（镜像不带权重）
       - LAYA_HF_ENDPOINT=${LAYA_HF_ENDPOINT:-https://huggingface.co}
       - LAYA_HF_REPO=${LAYA_HF_REPO:-x6nux/laya-ad}
-      - LAYA_MODEL_VERSION=${LAYA_MODEL_VERSION:-v3.2}
-      - LAYA_MODEL_PRECISION=${LAYA_MODEL_PRECISION:-fp8}
+      - LAYA_MODEL_VERSION=${LAYA_MODEL_VERSION:-v3.3}
+      - LAYA_MODEL_PRECISION=${LAYA_MODEL_PRECISION:-fp32}
       - LAYA_AUTO_DOWNLOAD=${LAYA_AUTO_DOWNLOAD:-1}
       - LAYA_CPU_THREADS=${LAYA_CPU_THREADS:-}
       - LAYA_CPU_REUSE_STATE=${LAYA_CPU_REUSE_STATE:-0}
